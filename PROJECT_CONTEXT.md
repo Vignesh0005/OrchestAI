@@ -8,21 +8,71 @@
 - Keep the implementation understandable, demonstrable, and achievable for the project team.
 - The immediate goal is a working web frontend, FastAPI backend, Ollama integration, activity-based multi-agent workflow, automatic model choice, and a simple second-laptop compute-node demonstration.
 - The deferred Node Agent installer, secure pairing, native service, and advanced node scheduling design is documented separately in `ADVANCEMENT_STAGE_2.md` and must not block Stage 1.
+- The Stage 1 frontend must show only the single Ollama computer configured through FastAPI. Do not display sample computers or provide add/pair-node controls. The navigation label is **Ollama System**, and its values come from the live backend health response.
+- Do not display a recommended model in the Ollama System frontend. Show only connection details and models actually reported as installed; model-selection logic may remain internal for later workflow execution.
 
 ## Confirmed decisions
 
-- Complete the frontend before integrating the backend.
-- Backend integration is intentionally deferred.
+- The initial frontend is complete and will continue to evolve alongside backend integration.
+- Backend integration is active. PostgreSQL authentication and the persistent task queue are already connected.
+- Complete the application/database workflow before connecting real Ollama model execution; Ollama remains the final Stage 1 integration step.
 - OrchestAI must use locally hosted models through Ollama.
-- Future FastAPI services should connect to Ollama rather than assuming a cloud-hosted model API.
+- FastAPI connects to Ollama rather than assuming a cloud-hosted model API.
 - Keep the model integration configurable so model names and Ollama's base URL can be changed without frontend modifications.
+
+## Completed
+
+### Frontend
+
+- Responsive landing page, OrchestAI logo, dark/light themes, sign-up, sign-in, and sign-out interfaces.
+- Session restoration after browser refresh; an authenticated user returns to the signed-in section recorded in the `#app/...` URL while the HttpOnly session remains valid.
+- Signed-in navigation for Dashboard, New Task, Task History, Agents & Activities, and Ollama System.
+- Activity-first Agents & Activities catalogue with expandable workflows and inspectable agent details.
+- Three aligned initial activities: Research & Report, Software Development, and Planning & Strategy.
+- Activity-specific specialist definitions, including Verification, Synthesis, Citation/Sourcing, Option Generation, Risk/Constraint, Prioritization/Decision, and Roadmap alongside the shared and software-development agents.
+- FastAPI is the single source of truth for the agent catalogue and activity pipelines through `/api/agents` and `/api/activities`; the frontend fetches these definitions and does not maintain duplicate agent chains.
+- New Task activity selection, editable request, low/medium/high priority, automatic/manual agent selection, and responsive activity-specific manual agent choices. The selected activity is persisted with every new task and displayed in Task History.
+- Frontend reminders that secure document upload is planned for Research & Report and Planning & Strategy.
+- Real task history backed by FastAPI/PostgreSQL, including priority, queue position, selection mode, status, submitted time, filtering, and queued-task cancellation.
+- Ollama System view shows only the currently configured computer, connection status, version, response latency, and models actually reported as installed. It does not show recommended models or add-node controls.
+
+### Backend
+
+- FastAPI application foundation, configuration, CORS, health endpoints, activity catalogue, and Ollama health/model detection.
+- PostgreSQL integration with SQLAlchemy user and task models.
+- Email/password authentication with bcrypt password hashes and signed HttpOnly session cookies.
+- Sign-up, sign-in, current-user, logout, duplicate-email handling, and authenticated route protection.
+- Persistent user-owned task creation, listing, detail lookup, activity association, and queued-task cancellation.
+- Global priority queue for the single Stage 1 Ollama resource: high before medium before low, with FIFO ordering inside each priority.
+- Backend validation accepts the complete initial specialist catalogue, including Clarification and Coding.
+- Automated backend coverage currently passes 7 tests; the frontend lint and production build pass.
+
+## Pending Stage 1 work
+
+0. Rebrush the signed-in frontend profile area: improve the sidebar profile presentation, account details, profile controls, sign-out placement, collapsed-sidebar behavior, and mobile responsiveness.
+1. Build activity-specific intake forms and the Clarification Agent question flow.
+2. Generate an execution plan and proposed agent team, then allow the user to approve or edit it.
+3. Add workflow/run and agent-step persistence, including status transitions and safe checkpoints.
+4. Implement the queue worker so only one constrained Ollama workload runs at a time while additional tasks remain queued.
+5. Implement the Orchestrator and reusable agent execution services.
+6. Add streaming progress/events from FastAPI to the frontend and replace the remaining demo workflow/dashboard/result data.
+7. Implement evaluation, one automatic revision at most, final report assembly, and durable results.
+8. Add secure file upload, ownership, type/size validation, extraction, and cleanup for Research & Report and Planning & Strategy.
+9. Connect and validate Ollama model execution, automatic internal model selection, timeouts, cancellation, and failure handling.
+10. Demonstrate the configured remote Ollama laptop through the Stage 1 LAN connection.
+11. Add integration/end-to-end tests for authentication refresh, activity selection, queue processing, workflow execution, and failure recovery.
 
 ## Stage 1 backend progress
 
 - Backend implementation has started in `backend/`.
 - FastAPI foundation, CORS configuration, environment configuration, API health, activity catalogue, Ollama health/model detection, and an Ollama generation test endpoint are implemented.
 - The frontend now polls `/api/system/status` and displays backend/Ollama connectivity with a graceful offline state.
-- PostgreSQL, authentication, clarification, execution planning, workflow persistence, streaming, and real task execution remain pending.
+- PostgreSQL email/password authentication is implemented: SQLAlchemy user model, bcrypt password hashes, signed HttpOnly session cookies, sign-up, sign-in, current-user restoration, logout, duplicate-email handling, and frontend form integration.
+- PostgreSQL activation requires the developer to enter the local PostgreSQL password in `backend/.env` and run `backend/setup_postgres.ps1`; credentials must not be shared in chat or committed.
+- Activity-specific clarification, execution planning, workflow persistence, streaming, and real task execution remain pending.
+- Multiple user-owned tasks and priority queue persistence are implemented. Queue order is global for the single Ollama resource: high priority first, then medium, then low, with FIFO ordering inside each priority. Only queued-task cancellation is enabled until the worker exists.
+- Rename the frontend control from **Execution Mode** to **Agent Selection**. Automatic means OrchestAI chooses agents; manual means the user chooses them. It does not control parallelism.
+- Ollama workflow work remains intentionally deferred until the application/database workflow is ready.
 
 ## Expected future integration
 
@@ -70,9 +120,9 @@ Potential later agents include Testing, Data Analysis, Visualization, Risk, and 
 
 ## Activity-to-agent defaults
 
-- Research and Report: Research, Analysis, Report, Evaluation.
-- Software Development: Planning, Coding, Testing (later), Documentation/Report, Evaluation.
-- Planning and Strategy: Research, Planning, Risk (later), Evaluation, Report.
+- Research and Report: Clarification, Research, Analysis, Evaluation, Report.
+- Software Development: Clarification, Design, Coding, Testing, Code Review, Report.
+- Planning and Strategy: Clarification, Research, Analysis, Planning, Evaluation, Report. Risk is added later.
 
 These are defaults only. The Orchestrator may adapt the selection based on the intake answers, and the user should be able to review or modify the proposed plan before execution.
 
@@ -93,9 +143,9 @@ Treat remote Ollama computers as a first-class commercial product feature called
 - Administrators control model installation, model allowlists, node permissions, context/output limits, and node revocation.
 - Initial two-laptop prototype may connect FastAPI directly to a firewall-restricted Ollama LAN address. Replace this with the Node Agent before commercial deployment.
 
-Frontend requirements for this feature:
+Future Stage 2 frontend requirements for this feature (not part of the current Stage 1 UI):
 
-- A Compute Nodes navigation area.
+- A Compute Nodes navigation area that replaces or extends the current single-computer Ollama System view.
 - Node cards showing status, available memory, accelerator, installed models, active jobs, and heartbeat freshness.
 - A pairing-code flow.
 - A resource-aware routing preview explaining why a node was selected.
@@ -106,7 +156,7 @@ Frontend requirements for this feature:
 Do not present ordinary users with a large model catalogue or multiple equivalent model choices.
 
 - OrchestAI automatically selects the most effective safe model configuration from the paired node's measured RAM, VRAM, CPU/GPU capability, installed models, current free capacity, and the selected activity.
-- The default interface presents one **Recommended configuration**, a concise explanation, the selected node, expected memory range, context limit, and estimated execution time.
+- During Stage 1, model selection remains internal and the frontend does not display a recommended model. A future administrative view may explain one selected configuration without presenting a model catalogue.
 - Prefer the smallest model that meets the required quality and capability threshold; do not select the largest model merely because it can start.
 - Include operating-system and runtime headroom when checking compatibility. Model download size alone is not a sufficient memory estimate.
 - Use an optional node benchmark to replace theoretical estimates with observed load time, first-token latency, generation speed, and peak memory.
@@ -125,3 +175,23 @@ Do not present ordinary users with a large model catalogue or multiple equivalen
 - If Ollama is missing, stop pairing and present a clear consent screen offering the official Ollama installer or official installation instructions. Never silently install third-party system software.
 - After an approved Ollama installation, verify the binary, wait for the local API to become healthy, detect hardware, select the one recommended model configuration, request approval for the model download, run a short benchmark, and then complete pairing.
 - Verify downloaded Node Agent and installer artifacts using published checksums and signatures. Do not pipe remote installation scripts into a shell from the commercial GUI.
+## Provenance-aware execution architecture
+
+Research and strategy no longer share a generic evaluation/report pipeline.
+
+- Research & Report: Clarification → Research → Analysis → Verification → Synthesis → Citation/Sourcing → Report.
+- Planning & Strategy: Clarification → Research → Analysis → Option Generation → Risk & Constraint → Prioritization/Decision → Roadmap.
+- Citation/Sourcing is a `pipeline_hook`, not a sequential LLM agent. It records structured source and claim events throughout the research pipeline.
+- Verification and Prioritization/Decision are `quality_gate` components. All other visible specialists use the `sequential_agent` execution model.
+- Every agent returns a structured envelope containing human-readable `content`, `claims`, and `sources`. Agents with no claims return an empty list; the engine must not recover provenance by parsing free text.
+- A materially new or transformed claim receives a new UUID. Derived claims preserve lineage through `parent_claim_ids` and may reference multiple parents and sources.
+- Claim/source provenance is persisted per task in PostgreSQL. Cross-task evidence reuse is explicitly deferred until freshness, authorization, tenant isolation, and source-versioning rules are designed.
+- Contradicted or unsupported claims receive at most one automatic revision. If still unresolved, they must be excluded or explicitly qualified; Report must never present them as verified facts.
+- The detailed runtime work that begins after Ollama is installed is recorded in `POST_OLLAMA_SETUP_ACTIVITIES.md`.
+- Database evolution now uses Alembic migrations applied by `backend/start.ps1` rather than relying on runtime `create_all` as the normal startup path.
+- Persistent execution foundations include task runs, agent-step runs, execution events, final results, clarification questions, execution plans, and task-owned document records.
+- Clarification answer and plan review/approval APIs are implemented and enforce task ownership.
+- Research & Report and Planning & Strategy accept task-owned PDF, DOCX, TXT, and CSV uploads up to 10 MB; extraction occurs in memory and extracted text plus metadata is persisted for later retrieval integration.
+- The sidebar profile has a refined signed-in identity card, and obsolete starter-preview tests have been replaced with OrchestAI rendering/catalogue tests.
+- Software Development now preserves audit lineage from requirement IDs through design decisions, code changes, executed test evidence, review findings, and the final report. Testing is a quality gate with one automatic Coding revision; unexecuted tests can only be `not_run`. Blocking security review findings prevent production-ready status.
+- The pre-Ollama task checkpoint UI is complete: Task History rows open persistent `#app/task/{id}` details, waiting-for-input/approval statuses are visible, clarification answers can be submitted, and execution-plan steps can be reviewed, edited, approved, or rejected. Ollama later supplies the questions and draft plan; it does not require a new interaction flow.

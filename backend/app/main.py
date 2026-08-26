@@ -5,6 +5,7 @@ import httpx
 from app.config import settings
 from app.schemas import (
     ActivityDefinition,
+    AgentDefinitionResponse,
     OllamaHealth,
     OllamaTestRequest,
     OllamaTestResponse,
@@ -12,6 +13,11 @@ from app.schemas import (
     SystemStatus,
 )
 from app.services.ollama import OllamaService
+from app.services.pipeline import AGENTS
+from app.routers.auth import router as auth_router
+from app.routers.tasks import router as tasks_router
+from app.routers.workflow import router as workflow_router
+from app.routers.documents import router as documents_router
 
 
 app = FastAPI(
@@ -27,25 +33,35 @@ app.add_middleware(
     allow_headers=["*"],
 )
 ollama = OllamaService(settings)
+app.include_router(auth_router)
+app.include_router(tasks_router)
+app.include_router(workflow_router)
+app.include_router(documents_router)
 
 ACTIVITIES = [
     ActivityDefinition(
         id="research-report",
-        name="Research and Report",
-        description="Collect evidence, analyze it, and create a structured report.",
-        default_agents=["research", "analysis", "evaluation", "report"],
+        name="Research & Report",
+        marker="01",
+        description="Collect, verify, reconcile, and cite evidence in a structured report.",
+        default_agents=["clarification", "research", "analysis", "verification", "synthesis", "citation-sourcing", "report"],
+        prompt="Research a current technology topic, compare the strongest evidence, and create a structured report with recommendations.",
     ),
     ActivityDefinition(
         id="software-development",
         name="Software Development",
-        description="Plan, implement, review, and document a software task.",
-        default_agents=["planning", "coding", "evaluation", "report"],
+        marker="02",
+        description="Clarify, design, implement, execute tests, review, and document a software change.",
+        default_agents=["clarification", "design", "coding", "testing", "code-review", "report"],
+        prompt="Design and implement a software feature, including requirements, architecture, code, review, and documentation.",
     ),
     ActivityDefinition(
         id="planning-strategy",
-        name="Planning and Strategy",
-        description="Turn an objective into an evidence-informed actionable plan.",
-        default_agents=["research", "planning", "analysis", "evaluation", "report"],
+        name="Planning & Strategy",
+        marker="03",
+        description="Compare strategic options, resolve constraints, and produce an executable roadmap.",
+        default_agents=["clarification", "research", "analysis", "option-generation", "risk-constraint", "prioritization-decision", "roadmap"],
+        prompt="Analyze a business goal, compare possible strategies, and produce a practical action plan with risks and recommendations.",
     ),
 ]
 
@@ -87,3 +103,18 @@ async def test_ollama(request: OllamaTestRequest) -> OllamaTestResponse:
 @app.get("/api/activities", response_model=list[ActivityDefinition], tags=["activities"])
 async def list_activities() -> list[ActivityDefinition]:
     return ACTIVITIES
+
+
+@app.get("/api/agents", response_model=list[AgentDefinitionResponse], tags=["activities"])
+async def list_agents() -> list[AgentDefinitionResponse]:
+    return [
+        AgentDefinitionResponse(
+            id=agent.id,
+            name=agent.name,
+            icon=agent.icon,
+            description=agent.description,
+            skills=list(agent.skills),
+            execution_type=agent.kind,
+        )
+        for agent in AGENTS.values()
+    ]

@@ -1,0 +1,103 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import case, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import Task, User
+from app.routers.auth import require_current_user
+from app.schemas import TaskCreateRequest, TaskResponse
+
+
+router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+DbSession = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(require_current_user)]
+priority_order = case(
+    (Task.priority == "high", 3),
+    (Task.priority == "medium", 2),
+    else_=1,
+)
+
+
+def _title(prompt: str) -> str:
+    compact = " ".join(prompt.split())
+    return compact if len(compact) <= 117 else f"{compact[:117].rstrip()}…"
+
+
+def _queue_positions(db: Session) -> dict[UUID, int]:
+    queued_ids = db.scalars(
+        select(Task.id)
+        .where(Task.status == "queued")
+        .order_by(priority_order.desc(), Task.created_at.asc(), Task.id.asc())
+    ).all()
+    return {task_id: index + 1 for index, task_id in enumerate(queued_ids)}
+
+
+def _response(task: Task, positions: dict[UUID, int]) -> TaskResponse:
+    result = TaskResponse.model_validate(task)
+    result.queue_position = positions.get(task.id)
+    return result
+
+
+@router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
+def create_task(request: TaskCreateRequest, user: CurrentUser, db: DbSession) -> TaskResponse:
+    if request.agent_selection == "manual" and not request.selected_agents:
+        raise HTTPException(status_code=422, detail="Select at least one agent for manual selection.")
+    task = Task(
+        user_id=user.id,
+        title=_title(request.prompt),
+        prompt=request.prompt.strip(),
+        activity_id=request.activity_id,
+        priority=request.priority,
+        agent_selection=request.agent_selection,
+        selected_agents=request.selected_agents if request.agent_selection == "manual" else None,
+        status="queued",
+    )
+    try:
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+        return _response(task, _queue_positions(db))
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="The task queue is unavailable.") from error
+
+
+@router.get("", response_model=list[TaskResponse])
+def list_tasks(user: CurrentUser, db: DbSession) -> list[TaskResponse]:
+    try:
+        tasks = db.scalars(
+            select(Task).where(Task.user_id == user.id).order_by(Task.created_at.desc())
+        ).all()
+        positions = _queue_positions(db)
+        return [_response(task, positions) for task in tasks]
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="The task queue is unavailable.") from error
+
+
+@router.get("/{task_id}", response_model=TaskResponse)
+def get_task(task_id: UUID, user: CurrentUser, db: DbSession) -> TaskResponse:
+    task = db.scalar(select(Task).where(Task.id == task_id, Task.user_id == user.id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    return _response(task, _queue_positions(db))
+
+
+@router.post("/{task_id}/cancel", response_model=TaskResponse)
+def cancel_task(task_id: UUID, user: CurrentUser, db: DbSession) -> TaskResponse:
+    task = db.scalar(select(Task).where(Task.id == task_id, Task.user_id == user.id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    if task.status != "queued":
+        raise HTTPException(status_code=409, detail="Only queued tasks can be cancelled at this stage.")
+    task.status = "cancelled"
+    try:
+        db.commit()
+        db.refresh(task)
+        return _response(task, _queue_positions(db))
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="The task queue is unavailable.") from error
