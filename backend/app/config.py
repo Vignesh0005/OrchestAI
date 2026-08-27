@@ -30,6 +30,7 @@ class Settings:
     session_cookie_name: str = os.getenv("SESSION_COOKIE_NAME", "orchestai_session")
     session_lifetime_hours: int = int(os.getenv("SESSION_LIFETIME_HOURS", "24"))
     secure_cookies: bool = os.getenv("SECURE_COOKIES", "false").lower() == "true"
+    enable_demo_account: bool = os.getenv("ENABLE_DEMO_ACCOUNT", "false").lower() == "true"
     cors_origins: tuple[str, ...] = _csv(
         os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
     )

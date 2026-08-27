@@ -65,3 +65,19 @@ The current migrations preserve an existing authentication/task database and add
 - `GET/POST /api/tasks/{task_id}/documents`
 
 Document upload accepts task-owned PDF, DOCX, TXT, and CSV files up to 10 MB for Research & Report and Planning & Strategy. Files are extracted in memory; the current Stage 1 database stores extracted text and metadata rather than loose raw files.
+## Portable demo login
+
+For a cloned copy that should run without installing PostgreSQL, use:
+
+```powershell
+cd backend
+python -m pip install -r requirements.txt
+.\start_demo.ps1
+```
+
+This creates an ignored local SQLite database, applies all migrations, and seeds this development-only account:
+
+- Email: `demo@orchestai.local`
+- Password: `OrchestAI-Demo-2026!`
+
+The fixed account is rejected outside `APP_ENV=development`. Normal `start.ps1` does not create it unless `ENABLE_DEMO_ACCOUNT=true` is explicitly configured. Never use the demo launcher for a deployed instance.
