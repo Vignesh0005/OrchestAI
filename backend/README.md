@@ -98,6 +98,8 @@ winget install --id tesseract-ocr.tesseract --exact
 OCR is invoked only when normal PDF extraction finds almost no selectable text. It processes at most 20 pages, records confidence/truncation metadata, and asks for confirmation when extraction confidence is low.
 
 Approved tasks are automatically executed by a single priority-aware worker (`AUTOMATIC_QUEUE_ENABLED=true`). Failed workflows can be resumed with `POST /api/tasks/{task_id}/retry`; completed steps and evidence are preserved and execution restarts at the failed step.
+
+Live workflow updates are available as authenticated Server-Sent Events from `GET /api/tasks/{task_id}/events/stream`. Running workflows can be cancelled with `POST /api/tasks/{task_id}/run/cancel`; cancellation takes effect safely after the current external/model request returns and before the next agent starts.
 ## Portable demo login
 
 For a cloned copy that should run without installing PostgreSQL, use:

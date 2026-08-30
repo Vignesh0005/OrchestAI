@@ -2,7 +2,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerClarification, cancelTask, createTask, downloadTaskResult, executeTask, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
+import { answerClarification, cancelRunningTask, cancelTask, createTask, downloadTaskResult, executeTask, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
 import { Logo } from "./components/brand";
 import { ThemeControls } from "./components/theme-provider";
 type View =
@@ -16,6 +16,7 @@ type View =
   | "agents"
   | "nodes"
   | "history"
+  | "profile"
   | "task";
 const persistentViews = ["dashboard", "new", "agents", "nodes", "history", "task"] as const;
 type PersistentView = (typeof persistentViews)[number];
@@ -623,6 +624,7 @@ export default function Home() {
       "Review completed and interrupted orchestration runs.",
     ],
     task: ["Task checkpoint", "Review task details, answer questions, and approve its execution plan."],
+    profile: ["Your profile", "Account details, workspace access, and session controls."],
   };
   return (
     <main className={`shell ${sidebarCollapsed ? "sidebarCollapsed" : ""}`}>
@@ -661,7 +663,7 @@ export default function Home() {
             </button>
           ))}
         </nav>
-        <div className="profile">
+        <button className={`profile ${view === "profile" ? "active" : ""}`} onClick={() => setView("profile")} title="Open profile">
           <i>{user ? user.full_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() : "OA"}</i>
           <span>
             <b>{user?.full_name ?? "OrchestAI user"}</b>
@@ -669,7 +671,7 @@ export default function Home() {
             <em>Workspace member</em>
           </span>
           <strong aria-label="Signed in" title="Signed in" />
-        </div>
+        </button>
         <button className="sidebarSignout" onClick={async () => {
           await signOut().catch(() => undefined);
           setUser(null);
@@ -762,6 +764,7 @@ export default function Home() {
           <OllamaSystem systemStatus={systemStatus} backendReachable={backendReachable} />
         )}
         {view === "history" && <TaskHistory activities={activities} openTask={(taskId) => { setSelectedTaskId(taskId); setView("task"); }} />}
+        {view === "profile" && user && <ProfilePage user={user} signout={async () => { await signOut().catch(() => undefined); setUser(null); setView("landing"); window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`); }} />}
         {view === "task" && selectedTaskId && <TaskCheckpoint taskId={selectedTaskId} activities={activities} back={() => setView("history")} />}
         {selectedAgent && (
           <AgentModal
@@ -772,6 +775,18 @@ export default function Home() {
       </section>
     </main>
   );
+}
+function ProfilePage({ user, signout }: { user: AuthUser; signout: () => Promise<void> }) {
+  const initials = user.full_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  return <div className="profilePage">
+    <section className="profileHero">
+      <i>{initials}</i><div><span>ACTIVE WORKSPACE MEMBER</span><h2>{user.full_name}</h2><p>{user.email}</p></div><strong><b>●</b> Signed in</strong>
+    </section>
+    <div className="profileColumns">
+      <section className="profileCard"><header><span>Account details</span><small>Managed by authentication</small></header><dl><div><dt>Full name</dt><dd>{user.full_name}</dd></div><div><dt>Email address</dt><dd>{user.email}</dd></div><div><dt>Member since</dt><dd>{new Date(user.created_at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</dd></div></dl></section>
+      <section className="profileCard sessionCard"><header><span>Current session</span><small>Private workspace access</small></header><p>Your account uses an encrypted HttpOnly session cookie. Signing out ends access in this browser.</p><div><b>Session status</b><span>Active</span></div><button onClick={() => void signout()}>Sign out of OrchestAI</button></section>
+    </div>
+  </div>;
 }
 function Dashboard({ go, live, agents, activities }: { go: () => void; live: (taskId: string) => void; agents: Agent[]; activities: Activity[] }) {
   const [activeTask, setActiveTask] = useState<QueuedTask | null>(null);
@@ -1502,9 +1517,12 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     return () => { active = false; };
   }, [taskId]);
   useEffect(() => {
-    if (!task || !(["planning", "running"].includes(task.status) || (task.status === "queued" && plan?.status === "approved"))) return;
-    const timer = window.setInterval(() => { void load(); }, 3000);
-    return () => window.clearInterval(timer);
+    if (!task || !(["planning", "running", "revising"].includes(task.status) || (task.status === "queued" && plan?.status === "approved"))) return;
+    let fallback: number | undefined;
+    const stop = subscribeTaskEvents(taskId, () => { void load(); }, () => {
+      if (!fallback) fallback = window.setInterval(() => { void load(); }, 10000);
+    });
+    return () => { stop(); if (fallback) window.clearInterval(fallback); };
   }, [task?.status, plan?.status]);
 
   async function submitAnswers() {
@@ -1564,6 +1582,13 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     finally { setBusy(false); }
   }
 
+  async function cancelActive() {
+    setBusy(true);
+    try { setTask(await cancelRunningTask(taskId)); setError(""); await load(); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not cancel the active workflow."); }
+    finally { setBusy(false); }
+  }
+
   async function downloadResult(format: "pdf" | "docx") {
     setBusy(true);
     try { await downloadTaskResult(taskId, format); setError(""); }
@@ -1600,6 +1625,7 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
       </section>
       {plan?.status === "approved" && task.status === "queued" && <section className="checkpointCard checkpointAction"><div><h3>Queued for automatic execution</h3><p>OrchestAI will start this approved task automatically according to priority. Only one workflow runs at a time.</p></div><span className="historyStatus queued">Queue {task.queue_position ?? "—"}</span></section>}
       {plan?.status === "approved" && task.status === "failed" && <section className="checkpointCard checkpointAction"><div><h3>Resume failed workflow</h3><p>Completed outputs will be preserved and execution will restart from the failed step.</p></div><button className="primary" disabled={busy} onClick={retryFailed}>{busy ? "Retrying…" : "Retry failed step"}</button></section>}
+      {task.status === "running" && <section className="checkpointCard checkpointAction runningControl"><div><h3>Workflow is running</h3><p>Live agent events update this page automatically. Cancellation takes effect after the current model request finishes.</p></div><button disabled={busy} onClick={cancelActive}>{busy ? "Cancelling…" : "Cancel workflow"}</button></section>}
       {run && <section className="checkpointCard"><header><span>03</span><div><h3>Execution</h3><p>{run.status === "running" ? `Agent step ${run.current_step} is running.` : `Run ${run.status}.`}</p></div></header><div className="agentProgressGrid">{steps.map((planStep, index) => {
         const recorded = run.steps.find((item) => item.agent_id === planStep.agent_id && item.position === index + 1);
         const status = recorded?.status ?? (run.status === "running" && run.current_step === index + 1 ? "running" : "waiting");

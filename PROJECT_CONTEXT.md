@@ -62,7 +62,7 @@
 10. Demonstrate the configured remote Ollama laptop through the Stage 1 LAN connection.
 11. Add integration/end-to-end tests for authentication refresh, activity selection, queue processing, workflow execution, and failure recovery.
 
-Current update: local scanned-PDF OCR fallback, automatic priority-aware execution of approved tasks, and retry-from-failed-step are implemented. Backend coverage is now 70 tests. Remaining work is primarily browser-level end-to-end coverage, production hardening, streaming events, and the profile UI rebrush.
+Current update: local scanned-PDF OCR fallback, automatic priority-aware execution, retry-from-failed-step, authenticated SSE workflow events, safe running-workflow cancellation, structured fallbacks, and the responsive profile UI rebrush are implemented. Backend coverage is now 72 tests. Remaining work is primarily browser-level end-to-end coverage and production hardening.
 
 ## Stage 1 backend progress
 

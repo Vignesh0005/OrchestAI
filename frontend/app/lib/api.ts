@@ -215,6 +215,18 @@ export async function getTaskResult(taskId:string):Promise<TaskResult|null>{
   if(!response.ok) throw new Error(await apiError(response));
   return response.json() as Promise<TaskResult>;
 }
+export function subscribeTaskEvents(taskId:string,onEvent:()=>void,onError:()=>void):()=>void{
+  const source=new EventSource(`${API_BASE_URL}/api/tasks/${taskId}/events/stream`,{withCredentials:true});
+  source.addEventListener("workflow",onEvent);
+  source.addEventListener("terminal",onEvent);
+  source.onerror=onError;
+  return ()=>source.close();
+}
+export async function cancelRunningTask(taskId:string):Promise<QueuedTask>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/run/cancel`,{method:"POST",credentials:"include",headers:{Accept:"application/json"}});
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<QueuedTask>;
+}
 export async function downloadTaskResult(taskId:string,format:"pdf"|"docx"):Promise<void>{
   const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/result.${format}`,{credentials:"include",headers:{Accept:format==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}});
   if(!response.ok) throw new Error(await apiError(response));

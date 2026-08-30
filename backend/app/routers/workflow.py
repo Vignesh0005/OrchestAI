@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
+import asyncio
+import json
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.models import AgentStepRun, ClarificationQuestion, ExecutionEvent, ExecutionPlan, Task, TaskResult, TaskRun, User
 from app.routers.auth import require_current_user
 from app.schemas import (
@@ -188,6 +191,53 @@ def events(task_id: UUID, user: CurrentUser, db: DbSession):
     if run is None:
         return []
     return list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.run_id == run.id).order_by(ExecutionEvent.created_at)))
+
+
+@router.get("/events/stream")
+async def event_stream(task_id: UUID, user: CurrentUser, db: DbSession):
+    task = owned_task(task_id, user, db)
+    owner_id = task.user_id
+
+    async def generate():
+        last_event_id: UUID | None = None
+        while True:
+            with SessionLocal() as stream_db:
+                owned = stream_db.scalar(select(Task.id).where(Task.id == task_id, Task.user_id == owner_id))
+                if owned is None:
+                    yield "event: error\ndata: {\"detail\":\"Task unavailable\"}\n\n"
+                    return
+                run = stream_db.scalar(select(TaskRun).where(TaskRun.task_id == task_id).order_by(TaskRun.created_at.desc()))
+                if run is None:
+                    yield "event: heartbeat\ndata: {}\n\n"
+                else:
+                    query = select(ExecutionEvent).where(ExecutionEvent.run_id == run.id).order_by(ExecutionEvent.created_at, ExecutionEvent.id)
+                    pending = list(stream_db.scalars(query))
+                    if last_event_id is not None:
+                        ids = [event.id for event in pending]
+                        pending = pending[ids.index(last_event_id) + 1:] if last_event_id in ids else pending
+                    for event in pending:
+                        last_event_id = event.id
+                        payload = {"id": str(event.id), "type": event.event_type, "payload": event.payload, "run_status": run.status}
+                        yield f"id: {event.id}\nevent: workflow\ndata: {json.dumps(payload)}\n\n"
+                    if run.status in {"completed", "failed", "cancelled"}:
+                        yield f"event: terminal\ndata: {json.dumps({'run_status': run.status})}\n\n"
+                        return
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/run/cancel", response_model=TaskResponse)
+def cancel_running_task(task_id: UUID, user: CurrentUser, db: DbSession):
+    task = owned_task(task_id, user, db)
+    run = db.scalar(select(TaskRun).where(TaskRun.task_id == task.id, TaskRun.status.in_(["pending", "running"])).order_by(TaskRun.created_at.desc()))
+    if run is None:
+        raise HTTPException(status_code=409, detail="This task has no active workflow to cancel.")
+    task.status = "cancelled"
+    db.add(ExecutionEvent(run_id=run.id, event_type="cancellation_requested", payload={"message": "Cancellation will take effect after the current model request finishes."}))
+    db.commit()
+    db.refresh(task)
+    return task
 
 
 @router.get("/result", response_model=TaskResultResponse | None)

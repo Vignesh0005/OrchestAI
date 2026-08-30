@@ -4,7 +4,7 @@ from uuid import UUID
 
 from app.database import Base, SessionLocal, engine
 from app.main import app
-from app.models import Task, TaskResult
+from app.models import ExecutionEvent, Task, TaskResult, TaskRun
 
 client = TestClient(app)
 
@@ -97,3 +97,32 @@ def test_result_exports_are_available_for_every_reporting_activity() -> None:
         assert pdf.headers["content-type"] == "application/pdf"
         assert word.status_code == 200
         assert word.headers["content-type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def test_running_workflow_can_be_cancelled() -> None:
+    task_data = create_task("research-report")
+    with SessionLocal() as db:
+        task = db.get(Task, UUID(task_data["id"]))
+        task.status = "running"
+        db.add(TaskRun(task_id=task.id, status="running"))
+        db.commit()
+    response = client.post(f"/api/tasks/{task_data['id']}/run/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
+
+
+def test_event_stream_emits_persisted_workflow_events() -> None:
+    task_data = create_task("research-report")
+    with SessionLocal() as db:
+        task = db.get(Task, UUID(task_data["id"]))
+        run = TaskRun(task_id=task.id, status="completed")
+        db.add(run)
+        db.flush()
+        db.add(ExecutionEvent(run_id=run.id, event_type="step_completed", payload={"agent_id": "report"}))
+        task.status = "completed"
+        db.commit()
+    response = client.get(f"/api/tasks/{task_data['id']}/events/stream")
+    assert response.status_code == 200
+    assert "event: workflow" in response.text
+    assert '"type": "step_completed"' in response.text
+    assert "event: terminal" in response.text

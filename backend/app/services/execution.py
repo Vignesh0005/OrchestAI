@@ -50,6 +50,21 @@ ollama = OllamaService(settings)
 retrieval = RetrievalService(settings)
 logger = logging.getLogger(__name__)
 
+
+def _failure_message(error: Exception) -> str:
+    if isinstance(error, httpx.TimeoutException):
+        return "The model or external service timed out. Retry this failed step when the service is responsive."
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        if status in {401, 403}:
+            return "A configured external service rejected its credentials. Check the Ollama Cloud or search API key."
+        if status == 429:
+            return "The external service rate limit or quota was reached. Wait briefly, then retry this step."
+        return f"An external service returned HTTP {status}. Retry the failed step or inspect the backend log."
+    if isinstance(error, ValueError):
+        return f"The agent returned an invalid structured result: {error}"
+    return f"Unexpected workflow error ({type(error).__name__}). Retry the failed step or inspect the backend log."
+
 STRING_ARRAY = {"type": "array", "items": {"type": "string", "maxLength": 600}, "maxItems": 8}
 AGENT_RESPONSE_SCHEMA = {
     "type": "object",
@@ -467,7 +482,7 @@ Ask zero to three concise questions. Do not ask for information already supplied
                 plan.approved_at = None
             task.status = "waiting_for_input" if questions else "waiting_for_approval"
             db.commit()
-        except (httpx.HTTPError, ValueError, KeyError) as error:
+        except Exception as error:
             task.status = "failed"
             db.commit()
 
@@ -1766,14 +1781,23 @@ Return only one compact JSON object with summary, findings (components, interfac
                             _event(db, run.id, "design_static_fallback_used")
                     content = _agent_markdown(agent_id, data, source_catalog)
                 elif agent_id not in {"cross-file-consistency", "data-profiling", "clarification", "citation-sourcing", "verification", "prioritization-decision", "computation", "insight-generation", "migration-analysis", "code-migration", "behavior-comparison", "dependency-assumptions", "edge-case-enumeration", "documentation-generator", "design"}:
-                    raw_data = await ollama.generate_json(
-                        prompt,
-                        system=f"You are the {AGENTS[agent_id].name} in OrchestAI. Return only valid JSON.",
-                        model=selected_model,
-                        max_tokens=650,
-                        response_schema=AGENT_RESPONSE_SCHEMA,
-                    )
-                    data = _normalise_agent_data(raw_data, allowed_source_ids)
+                    try:
+                        raw_data = await ollama.generate_json(
+                            prompt,
+                            system=f"You are the {AGENTS[agent_id].name} in OrchestAI. Return only valid JSON.",
+                            model=selected_model,
+                            max_tokens=850,
+                            response_schema=AGENT_RESPONSE_SCHEMA,
+                        )
+                        data = _normalise_agent_data(raw_data, allowed_source_ids)
+                    except ValueError:
+                        data = {
+                            "summary": f"{AGENTS[agent_id].name} could not return valid structured output; the workflow continued with an explicitly qualified empty contribution.",
+                            "findings": ["No reliable structured findings were produced at this step."],
+                            "assumptions": ["Downstream agents must not treat this step as evidence or a completed factual analysis."],
+                            "citations": [],
+                        }
+                        _event(db, run.id, "agent_structured_fallback_used", agent_id=agent_id, position=position)
                     targeted_source_ids: list[str] = []
                     if task.activity_id == "planning-strategy" and agent_id in {"research", "analysis"} and retrieval.enabled:
                         claim_queries = list(dict.fromkeys(
@@ -1851,7 +1875,7 @@ Return only one compact JSON object with summary, findings (components, interfac
                     .where(AgentStepRun.run_id == run.id, AgentStepRun.status == "running")
                     .order_by(AgentStepRun.position.desc())
                 )
-                failure_message = f"{type(error).__name__}: {error}"[:2000]
+                failure_message = _failure_message(error)[:2000]
                 if failed_step:
                     failed_step.status = "failed"
                     failed_step.error = failure_message
