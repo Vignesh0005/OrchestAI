@@ -3,8 +3,7 @@
 ## Private Ollama Node Agent and Installer
 
 **Status:** Deferred future advancement  
-**Current project dependency:** None  
-**Stage 1 approach:** FastAPI connects directly to a firewall-restricted Ollama instance on the second laptop.
+
 
 ## 1. Purpose
 
