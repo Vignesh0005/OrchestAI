@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
-import { answerClarification, cancelTask, createTask, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, listTasks, reviewExecutionPlan, signIn, signOut, signUp, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type Status, type SystemStatus } from "./lib/api";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { answerClarification, cancelTask, createTask, downloadTaskResult, executeTask, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
 import { Logo } from "./components/brand";
 import { ThemeControls } from "./components/theme-provider";
 type View =
@@ -64,6 +66,41 @@ function Badge({ s }: { s: Status }) {
       {s}
     </span>
   );
+}
+function ResultCharts({ datasets }: { datasets: ResultDataset[] }) {
+  const colors = ["#5b50dc", "#16946a", "#c26b1d", "#3f78c5", "#a24d8d"];
+  return <div className="resultCharts">{datasets.map((dataset) => {
+    const labels = Array.from(new Set(dataset.series.flatMap((series) => series.points.map((point) => point.label))));
+    const maximum = Math.max(1, ...dataset.series.flatMap((series) => series.points.map((point) => point.value)));
+    const chartWidth = 720, chartHeight = 300, left = 58, top = 25, plotWidth = 620, plotHeight = 215;
+    const x = (index: number) => left + (labels.length <= 1 ? plotWidth / 2 : index * plotWidth / (labels.length - 1));
+    const y = (value: number) => top + plotHeight - value / maximum * plotHeight;
+    return <figure key={dataset.title} className="resultChart">
+      <figcaption><b>{dataset.title}</b><small>{dataset.y_label}{dataset.unit ? ` (${dataset.unit})` : ""}</small></figcaption>
+      <svg viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={dataset.title}>
+        <line x1={left} y1={top} x2={left} y2={top + plotHeight} className="chartAxis" />
+        <line x1={left} y1={top + plotHeight} x2={left + plotWidth} y2={top + plotHeight} className="chartAxis" />
+        {labels.map((label, index) => <text key={label} x={x(index)} y={top + plotHeight + 25} textAnchor="middle" className="chartLabel">{label.slice(0, 18)}</text>)}
+        {dataset.series.map((series, seriesIndex) => {
+          const points = labels.map((label, index) => ({ index, value: series.points.find((point) => point.label === label)?.value })).filter((point): point is {index:number;value:number} => point.value !== undefined);
+          if (dataset.chart_type === "bar") {
+            const groupWidth = Math.min(70, plotWidth / Math.max(labels.length, 1) * .72);
+            const barWidth = groupWidth / Math.max(dataset.series.length, 1);
+            return <g key={series.name}>{points.map((point) => <rect key={point.index} x={x(point.index) - groupWidth / 2 + seriesIndex * barWidth} y={y(point.value)} width={Math.max(4, barWidth - 2)} height={top + plotHeight - y(point.value)} fill={colors[seriesIndex % colors.length]} rx="3" />)}</g>;
+          }
+          const path = points.map((point, index) => `${index ? "L" : "M"}${x(point.index)},${y(point.value)}`).join(" ");
+          return <g key={series.name}><path d={path} fill="none" stroke={colors[seriesIndex % colors.length]} strokeWidth="4" />{points.map((point) => <circle key={point.index} cx={x(point.index)} cy={y(point.value)} r="5" fill={colors[seriesIndex % colors.length]} />)}</g>;
+        })}
+      </svg>
+      <div className="chartLegend">{dataset.series.map((series, index) => <span key={series.name}><i style={{background:colors[index % colors.length]}} />{series.name}</span>)}</div>
+    </figure>;
+  })}</div>;
+}
+function ResultTimelines({ timelines }: { timelines: ResultTimeline[] }) {
+  return <div className="resultTimelines">{timelines.map((timeline) => <figure key={timeline.request_id} className="resultTimeline">
+    <figcaption>{timeline.title}</figcaption>
+    <div className="timelineTrack">{timeline.events.map((event) => <div key={`${event.date}-${event.label}`} className="timelineEvent"><i /><b>{event.label}</b><small>{event.date}</small></div>)}</div>
+  </figure>)}</div>;
 }
 function AgentCard({
   a,
@@ -528,8 +565,10 @@ export default function Home() {
       await cancelTask(t.id).catch(() => undefined);
       throw error;
     }
+    await prepareTask(t.id);
     setId(t.id);
-    setView("history");
+    setSelectedTaskId(t.id);
+    setView("task");
   }
   if (!sessionReady || !catalogReady)
     return (
@@ -565,7 +604,7 @@ export default function Home() {
     );
   const headings = {
     dashboard: [
-      "Good morning 👋",
+      `Happy Day ${user?.full_name ?? "OrchestAI user"}`,
       "Orchestrate complex tasks with intelligent AI agents.",
     ],
     new: ["Create new task", "Describe what you want OrchestAI to accomplish."],
@@ -611,7 +650,6 @@ export default function Home() {
             ["new", "＋", "New Task"],
             ["history", "▤", "Task History"],
             ["agents", "◇", "Agents & Activities"],
-            ["nodes", "▱", "Ollama System"],
           ].map((x) => (
             <button
               key={x[0]}
@@ -623,13 +661,6 @@ export default function Home() {
             </button>
           ))}
         </nav>
-        <div className={`system ${backendReachable === false ? "systemOffline" : systemStatus?.ollama.status === "connected" ? "systemReady" : "systemWaiting"}`}>
-          ●{" "}
-          <span>
-            <b>{backendReachable === null ? "Checking backend" : backendReachable === false ? "Backend offline" : systemStatus?.ollama.status === "connected" ? "Ollama connected" : "Backend online"}</b>
-            <small>{backendReachable === false ? "Start FastAPI on port 8000" : systemStatus?.ollama.message ?? "Checking Ollama connection"}</small>
-          </span>
-        </div>
         <div className="profile">
           <i>{user ? user.full_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() : "OA"}</i>
           <span>
@@ -667,12 +698,11 @@ export default function Home() {
         {view === "dashboard" && (
           <Dashboard
             agents={agents}
+            activities={activities}
             go={() => setView("new")}
-            live={() => {
-              setStep(2);
-              setLogs(steps.slice(0, 3));
-              setView("workflow");
-              setRun(true);
+            live={(taskId) => {
+              setSelectedTaskId(taskId);
+              setView("task");
             }}
           />
         )}
@@ -743,15 +773,47 @@ export default function Home() {
     </main>
   );
 }
-function Dashboard({ go, live, agents }: { go: () => void; live: () => void; agents: Agent[] }) {
+function Dashboard({ go, live, agents, activities }: { go: () => void; live: (taskId: string) => void; agents: Agent[]; activities: Activity[] }) {
+  const [activeTask, setActiveTask] = useState<QueuedTask | null>(null);
+  const [activeRun, setActiveRun] = useState<TaskRun | null>(null);
+  const [tasks, setTasks] = useState<QueuedTask[] | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    async function refresh() {
+      try {
+        const tasks = await listTasks();
+        const current = tasks.find((task) => ["planning", "waiting_for_input", "waiting_for_approval", "running"].includes(task.status)) ?? null;
+        if (!mounted) return;
+        setTasks(tasks);
+        setActiveTask(current);
+        setActiveRun(current?.status === "running" ? await getTaskRun(current.id) : null);
+      } catch {
+        if (mounted) { setTasks([]); setActiveTask(null); setActiveRun(null); }
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
+  const activity = activities.find((item) => item.id === activeTask?.activity_id);
+  const totalSteps = activity?.default_agents.length ?? 1;
+  const completed = activeRun?.steps.filter((item) => item.status === "completed").length ?? 0;
+  const percent = activeTask?.status === "running" ? Math.round((completed / totalSteps) * 100) : activeTask ? 5 : 0;
+  const completedTasks = tasks?.filter((task) => task.status === "completed").length ?? 0;
+  const failedTasks = tasks?.filter((task) => task.status === "failed").length ?? 0;
+  const terminalTasks = completedTasks + failedTasks;
+  const completionRate = tasks?.length ? Math.round((completedTasks / tasks.length) * 100) : 0;
+  const successRate = terminalTasks ? Math.round((completedTasks / terminalTasks) * 100) : 0;
+  const availableAgents = agents.filter((agent) => agent.status === "available").length;
+  const metricValue = (value: string | number) => tasks === null ? "—" : String(value);
   return (
     <>
       <div className="metrics">
         {[
-          ["Total tasks", "128", "+12% this month"],
-          ["Completed", "112", "87.5% completion"],
-          ["Available agents", String(agents.length), "All systems ready"],
-          ["Success rate", "94.2%", "+2.4% this week"],
+          ["Total tasks", metricValue(tasks?.length ?? 0), "All tasks in your workspace"],
+          ["Completed", metricValue(completedTasks), `${completionRate}% of all tasks`],
+          ["Available agents", String(availableAgents), `${agents.length} configured`],
+          ["Success rate", metricValue(`${successRate}%`), terminalTasks ? "Across completed and failed tasks" : "No finished runs yet"],
         ].map((x) => (
           <article key={x[0]}>
             <span>{x[0]}</span>
@@ -765,49 +827,21 @@ function Dashboard({ go, live, agents }: { go: () => void; live: () => void; age
           <b>
             <i /> LIVE WORKFLOW
           </b>
-          <button onClick={live}>View details →</button>
+          {activeTask && <button onClick={() => live(activeTask.id)}>View details →</button>}
         </div>
-        <h2>AI impact on software development</h2>
-        <p>
-          Research the latest evidence, analyze its impact, and prepare a
-          structured report.
-        </p>
-        <div className="flow">
-          <Node
-            tone="purple"
-            cap="ORCHESTRATOR"
-            title="Task decomposed"
-            note="4 agents assigned"
-          />
-          <em>→</em>
-          <div className="stack">
-            <Node
-              tone="green"
-              cap="RESEARCH"
-              title="Sources collected"
-              note="Completed"
-            />
-            <Node
-              tone="purple"
-              cap="REPORT"
-              title="Generating report"
-              note="72% complete"
-            />
-          </div>
-          <em>→</em>
-          <Node
-            tone="green"
-            cap="FINAL RESPONSE"
-            title="Preparing result"
-            note="Estimated 18 seconds"
-          />
-        </div>
+        <h2>{activeTask?.title ?? "No active workflow"}</h2>
+        <p>{activeTask ? `${activity?.name ?? "Task"} · ${activeTask.status.replaceAll("_", " ")}` : "Create a task to see its real agent execution here."}</p>
+        {activeTask && <div className="flow liveAgentFlow">{activity?.default_agents.map((agentId, index) => {
+          const recorded = activeRun?.steps.find((item) => item.agent_id === agentId);
+          const state = recorded?.status ?? (activeRun?.current_step === index + 1 ? "running" : "waiting");
+          return <Node key={agentId} tone={state === "completed" ? "green" : "purple"} cap={agentId.replaceAll("-", " ").toUpperCase()} title={state === "running" ? "Working now" : state === "completed" ? "Completed" : "Waiting"} note={recorded?.output?.model ?? "Local Ollama"} />;
+        })}</div>}
         <div className="bar">
-          <i style={{ width: "72%" }} />
+          <i style={{ width: `${percent}%` }} />
         </div>
         <div className="barLabel">
           <span>Overall progress</span>
-          <b>72%</b>
+          <b>{percent}%</b>
         </div>
       </section>
       <div className="cta">
@@ -877,6 +911,12 @@ function NewTask({
       return setError("Please describe the task in at least 20 characters.");
     if (mode === "manual" && chosen.length === 0)
       return setError("Select at least one specialized agent.");
+    if (activityId === "data-analysis" && files.length !== 1)
+      return setError("Attach exactly one CSV or XLSX dataset for Data Analysis & Insights.");
+    if (activityId === "code-migration" && files.length !== 1)
+      return setError("Attach exactly one source-code file for Code Migration Assistant.");
+    if (activityId === "software-development" && files.length > 3)
+      return setError("Attach no more than three related source-code files for Software Design & Code Advisory.");
     if (files.length > 5)
       return setError("Attach no more than five documents to one task.");
     if (files.some((file) => file.size > 10 * 1024 * 1024))
@@ -893,7 +933,7 @@ function NewTask({
   }
   return (
     <section className="form">
-      {submitting && <OrchestAILoader overlay label="Adding your task to the queue…" />}
+      {submitting && <OrchestAILoader overlay label="Creating and preparing your task…" />}
       <span className="formLabel">CHOOSE AN ACTIVITY</span>
       <div className="taskActivities">
         {activities.map((activity) => (
@@ -915,15 +955,29 @@ function NewTask({
           </button>
         ))}
       </div>
-      {(activityId === "research-report" || activityId === "planning-strategy") && (
+      {(activityId === "research-report" || activityId === "software-development" || activityId === "planning-strategy" || activityId === "data-analysis" || activityId === "code-migration") && (
         <label className="documentUpload" htmlFor="task-documents">
           <span>↥</span>
           <div>
-            <b>{files.length ? `${files.length} document${files.length === 1 ? "" : "s"} selected` : "Add supporting documents"}</b>
-            <small>PDF, DOCX, TXT, or CSV · maximum 10 MB each</small>
+            <b>{files.length ? `${files.length} file${files.length === 1 ? "" : "s"} selected` : activityId === "data-analysis" ? "Add a dataset" : activityId === "code-migration" ? "Add the source file to migrate" : activityId === "software-development" ? "Add related source files (optional)" : "Add supporting documents"}</b>
+            <small>{activityId === "data-analysis" ? "CSV or XLSX · maximum 10 MB" : activityId === "code-migration" ? "PY, JS, TS, Java, C#, Go, PHP, Ruby, Kotlin, Swift, or Rust · maximum 10 MB" : activityId === "software-development" ? "Up to 3 source files · maximum 10 MB each" : "PDF, DOCX, TXT, or CSV · maximum 10 MB each"}</small>
+            {files.length > 0 && <small className="selectedFileNames">{files.map((file) => file.name).join(" · ")}</small>}
           </div>
           <em>CHOOSE FILES</em>
-          <input id="task-documents" type="file" accept=".pdf,.docx,.txt,.csv" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+          <input id="task-documents" type="file" accept={activityId === "data-analysis" ? ".csv,.xlsx" : ["code-migration", "software-development"].includes(activityId) ? ".py,.js,.jsx,.ts,.tsx,.java,.cs,.go,.php,.rb,.kt,.swift,.rs" : ".pdf,.docx,.txt,.csv"} multiple={!(["data-analysis", "code-migration"].includes(activityId))} onChange={(event) => {
+            const selected = Array.from(event.target.files ?? []);
+            const limit = activityId === "software-development" ? 3 : 5;
+            setFiles((current) => {
+              if (["data-analysis", "code-migration"].includes(activityId)) return selected.slice(0, 1);
+              const merged = [...current];
+              for (const file of selected) {
+                const duplicate = merged.some((item) => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified);
+                if (!duplicate && merged.length < limit) merged.push(file);
+              }
+              return merged;
+            });
+            event.currentTarget.value = "";
+          }} />
         </label>
       )}
       <label htmlFor="task-request">YOUR REQUEST</label>
@@ -974,7 +1028,7 @@ function NewTask({
           </div>
         </div>
         <button type="button" className="primary" disabled={!prompt.trim() || submitting} onClick={submit}>
-          {submitting ? "Adding to queue…" : "Add to queue →"}
+          {submitting ? "Preparing task…" : "Create task →"}
         </button>
       </div>
       {mode === "manual" && (
@@ -1404,35 +1458,41 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [run, setRun] = useState<TaskRun | null>(null);
+  const [result, setResult] = useState<TaskResult | null>(null);
+  const [showExecutionDetails, setShowExecutionDetails] = useState(false);
+  const [showEvidence, setShowEvidence] = useState(false);
 
-  async function load() {
-    setLoading(true);
+  async function load(showLoader = false) {
+    if (showLoader) setLoading(true);
     try {
-      const [taskData, questionData, planData] = await Promise.all([
-        getTask(taskId), getClarifications(taskId), getExecutionPlan(taskId),
+      const [taskData, questionData, planData, runData, resultData] = await Promise.all([
+        getTask(taskId), getClarifications(taskId), getExecutionPlan(taskId), getTaskRun(taskId), getTaskResult(taskId),
       ]);
       setTask(taskData);
       setQuestions(questionData);
       setAnswers(Object.fromEntries(questionData.map((question) => [question.id, question.answer ?? ""])));
       setPlan(planData);
       setSteps(planData?.steps ?? []);
+      setRun(runData);
+      setResult(resultData);
       setError("");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not load this task.");
-    } finally {
-      setLoading(false);
-    }
+    } finally { if (showLoader) setLoading(false); }
   }
   useEffect(() => {
     let active = true;
-    Promise.all([getTask(taskId), getClarifications(taskId), getExecutionPlan(taskId)])
-      .then(([taskData, questionData, planData]) => {
+    Promise.all([getTask(taskId), getClarifications(taskId), getExecutionPlan(taskId), getTaskRun(taskId), getTaskResult(taskId)])
+      .then(([taskData, questionData, planData, runData, resultData]) => {
         if (!active) return;
         setTask(taskData);
         setQuestions(questionData);
         setAnswers(Object.fromEntries(questionData.map((question) => [question.id, question.answer ?? ""])));
         setPlan(planData);
         setSteps(planData?.steps ?? []);
+        setRun(runData);
+        setResult(resultData);
         setError("");
       })
       .catch((failure: unknown) => {
@@ -1441,6 +1501,11 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [taskId]);
+  useEffect(() => {
+    if (!task || !(["planning", "running"].includes(task.status) || (task.status === "queued" && plan?.status === "approved"))) return;
+    const timer = window.setInterval(() => { void load(); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [task?.status, plan?.status]);
 
   async function submitAnswers() {
     const pending = questions.filter((question) => !question.answer);
@@ -1466,6 +1531,46 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     } finally { setBusy(false); }
   }
 
+  async function editPlan() {
+    setBusy(true);
+    try {
+      const updated = await updateExecutionPlan(taskId, steps);
+      setPlan(updated);
+      setTask(await getTask(taskId));
+      setError("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not reopen the plan for editing.");
+    } finally { setBusy(false); }
+  }
+
+  async function prepare() {
+    setBusy(true);
+    try { setTask(await prepareTask(taskId)); setError(""); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not prepare this task."); }
+    finally { setBusy(false); }
+  }
+
+  async function execute() {
+    setBusy(true);
+    try { setRun(await executeTask(taskId)); setTask(await getTask(taskId)); setError(""); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not start this task."); }
+    finally { setBusy(false); }
+  }
+
+  async function retryFailed() {
+    setBusy(true);
+    try { setRun(await retryFailedTask(taskId)); setTask(await getTask(taskId)); setError(""); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not retry the failed agent step."); }
+    finally { setBusy(false); }
+  }
+
+  async function downloadResult(format: "pdf" | "docx") {
+    setBusy(true);
+    try { await downloadTaskResult(taskId, format); setError(""); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not download this result."); }
+    finally { setBusy(false); }
+  }
+
   if (loading) return <OrchestAILoader compact label="Loading task checkpoint…" />;
   if (!task) return <div className="emptyState"><b>Task unavailable</b><p>{error}</p><button className="primary" onClick={back}>Back to history</button></div>;
   const activity = activities.find((item) => item.id === task.activity_id)?.name ?? "Legacy task";
@@ -1478,6 +1583,8 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
         <div><small>{activity}</small><h2>{task.title}</h2><p>{task.prompt}</p></div>
         <span className={`historyStatus ${task.status}`}>{task.status.replaceAll("_", " ")}</span>
       </section>
+      {task.status === "queued" && !plan && <section className="checkpointCard checkpointAction"><div><h3>Prepare with Ollama</h3><p>The Clarification Agent will inspect the request and the Orchestrator will create a reviewable plan.</p></div><button className="primary" disabled={busy} onClick={prepare}>{busy ? "Starting…" : "Prepare task"}</button></section>}
+      {task.status === "planning" && <OrchestAILoader compact label="Clarification Agent is reviewing the request… The first local-model response can take one or two minutes." />}
       <section className="checkpointCard">
         <header><span>01</span><div><h3>Clarification</h3><p>Answer only the questions needed before execution can continue.</p></div></header>
         {questions.length ? <div className="questionList">{questions.map((question, index) => (
@@ -1489,8 +1596,16 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
         <header><span>02</span><div><h3>Execution plan</h3><p>Review and edit the proposed steps before agents begin.</p></div></header>
         {plan ? <><div className="planSteps">{steps.map((planStep, index) => (
           <article key={`${planStep.agent_id}-${index}`}><i>{index + 1}</i><div><label>STEP TITLE<input value={planStep.title} disabled={busy || plan.status === "approved"} onChange={(event) => setSteps((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item))} /></label><label>DESCRIPTION<textarea value={planStep.description} disabled={busy || plan.status === "approved"} onChange={(event) => setSteps((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, description: event.target.value } : item))} /></label><small>{planStep.agent_id.replaceAll("-", " ")}</small></div></article>
-        ))}</div>{plan.status === "approved" ? <div className="planApproved">✓ Plan approved. The task is ready to return to the queue.</div> : <footer className="planActions"><button disabled={busy} onClick={() => review(false)}>Request changes</button><button className="primary" disabled={busy || pendingQuestions.length > 0} onClick={() => review(true)}>Approve and continue</button></footer>}</> : <div className="checkpointEmpty">No execution plan is available yet. The future Orchestrator will create it here after clarification is complete.</div>}
+        ))}</div>{plan.status === "approved" ? <div className="planApproved"><span>✓ Plan approved. Ready for agent execution.</span>{!run && !["running", "completed"].includes(task.status) && <button disabled={busy} onClick={editPlan}>Edit plan</button>}</div> : <footer className="planActions"><button disabled={busy} onClick={() => review(false)}>Request changes</button><button className="primary" disabled={busy || pendingQuestions.length > 0} onClick={() => review(true)}>Approve and continue</button></footer>}</> : <div className="checkpointEmpty">Prepare the task to generate its execution plan.</div>}
       </section>
+      {plan?.status === "approved" && task.status === "queued" && <section className="checkpointCard checkpointAction"><div><h3>Queued for automatic execution</h3><p>OrchestAI will start this approved task automatically according to priority. Only one workflow runs at a time.</p></div><span className="historyStatus queued">Queue {task.queue_position ?? "—"}</span></section>}
+      {plan?.status === "approved" && task.status === "failed" && <section className="checkpointCard checkpointAction"><div><h3>Resume failed workflow</h3><p>Completed outputs will be preserved and execution will restart from the failed step.</p></div><button className="primary" disabled={busy} onClick={retryFailed}>{busy ? "Retrying…" : "Retry failed step"}</button></section>}
+      {run && <section className="checkpointCard"><header><span>03</span><div><h3>Execution</h3><p>{run.status === "running" ? `Agent step ${run.current_step} is running.` : `Run ${run.status}.`}</p></div></header><div className="agentProgressGrid">{steps.map((planStep, index) => {
+        const recorded = run.steps.find((item) => item.agent_id === planStep.agent_id && item.position === index + 1);
+        const status = recorded?.status ?? (run.status === "running" && run.current_step === index + 1 ? "running" : "waiting");
+        return <article key={`${planStep.agent_id}-${index}`} className={`agentProgressTile ${status}`}><i>{status === "completed" ? "✓" : status === "failed" ? "!" : index + 1}</i><div><b>{planStep.title}</b><span>{status}</span></div></article>;
+      })}</div>{run.steps.some((item) => item.output?.content) && <div className="executionDisclosure"><button onClick={() => setShowExecutionDetails((visible) => !visible)} aria-expanded={showExecutionDetails}>{showExecutionDetails ? "Hide execution details" : "View execution details"}</button>{showExecutionDetails && <div className="runSteps executionDetails">{run.steps.filter((item) => item.output?.content).map((item) => <article key={item.id}><b>{item.position}. {item.agent_id.replaceAll("-", " ")}</b><span className={`historyStatus ${item.status}`}>{item.status}</span><div className="agentMarkdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{item.output?.content ?? ""}</ReactMarkdown></div></article>)}</div>}</div>}</section>}
+      {result && <section className="checkpointCard"><header className="resultHeader"><span>04</span><div><h3>Final result</h3><p>Generated by the approved OrchestAI pipeline.</p></div><div className="resultActions"><button disabled={busy} onClick={() => downloadResult("pdf")}>Download PDF</button><button disabled={busy} onClick={() => downloadResult("docx")}>Download Word</button></div><span className="verificationBadge">{result.structured_output?.claims?.filter((claim) => claim.status === "verified").length ?? 0} verified claims</span></header>{Boolean(result.structured_output?.datasets?.length) && <ResultCharts datasets={result.structured_output?.datasets ?? []} />}{Boolean(result.structured_output?.timelines?.length) && <ResultTimelines timelines={result.structured_output?.timelines ?? []} />}{Boolean(result.structured_output?.sandbox_artifacts?.length) && <div className="resultCharts">{result.structured_output?.sandbox_artifacts?.filter((artifact) => artifact.content_type.startsWith("image/")).map((artifact) => <figure key={artifact.filename}><img src={`data:${artifact.content_type};base64,${artifact.base64}`} alt={artifact.filename} /><figcaption>{artifact.filename}</figcaption></figure>)}</div>}<div className="taskResult markdownResult"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.content}</ReactMarkdown></div>{Boolean(result.structured_output?.claims?.length || result.structured_output?.sources?.length) && <div className="evidenceDisclosure"><button onClick={() => setShowEvidence((visible) => !visible)} aria-expanded={showEvidence}>{showEvidence ? "Hide verification and sources" : "View verification and sources"}</button>{showEvidence && <div className="evidencePanel"><section><h4>Verified claims</h4>{result.structured_output?.claims?.length ? result.structured_output.claims.map((claim) => { const claimSources=(result.structured_output?.sources ?? []).filter((source) => claim.source_refs.includes(source.id)); return <article key={claim.id}><span className={`claimState ${claim.status}`}>{claim.status === "unsupported" && !claim.source_refs.length ? "unsupported — no relevant source found" : claim.status}</span><p>{claim.text}</p>{claim.verification_reason && <small className="verificationReason">{claim.verification_reason}</small>}{claimSources.length ? <div className="claimSources"><small>Supporting sources</small>{claimSources.map((source) => source.url ? <a key={source.id} href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : <span key={source.id}>{source.title}</span>)}</div> : <small>No registered supporting source.</small>}</article>; }) : <p>No claims were registered for this task.</p>}</section><section><h4>All sources</h4>{result.structured_output?.sources?.length ? result.structured_output.sources.map((source) => <article key={source.id}><b>{source.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : source.title}</b><small>{source.provider === "upload" ? "Uploaded document" : source.provider}</small></article>) : <p>No real sources were registered for this task.</p>}</section></div>}</div>}</section>}
     </div>
   );
 }

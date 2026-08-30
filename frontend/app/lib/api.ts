@@ -3,15 +3,19 @@ export interface Agent{id:string;name:string;icon:string;description:string;skil
 export interface Activity{id:string;name:string;marker:string;description:string;default_agents:string[];prompt:string}
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+function requestTimeout(milliseconds = 6000): AbortSignal {
+  return AbortSignal.timeout(milliseconds);
+}
+
 export async function getAgents():Promise<Agent[]> {
-  const response=await fetch(`${API_BASE_URL}/api/agents`,{headers:{Accept:"application/json"}});
+  const response=await fetch(`${API_BASE_URL}/api/agents`,{headers:{Accept:"application/json"},signal:requestTimeout()});
   if(!response.ok) throw new Error(await apiError(response));
   const definitions=await response.json() as Omit<Agent,"status"|"tasks"|"success">[];
   return definitions.map(agent=>({...agent,status:"available",tasks:0,success:100}));
 }
 
 export async function getActivities():Promise<Activity[]> {
-  const response=await fetch(`${API_BASE_URL}/api/activities`,{headers:{Accept:"application/json"}});
+  const response=await fetch(`${API_BASE_URL}/api/activities`,{headers:{Accept:"application/json"},signal:requestTimeout()});
   if(!response.ok) throw new Error(await apiError(response));
   return response.json() as Promise<Activity[]>;
 }
@@ -72,6 +76,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   const response = await fetch(`${API_BASE_URL}/api/auth/me`, {
     credentials: "include",
     headers: { Accept: "application/json" },
+    signal: requestTimeout(),
   });
   if (response.status === 401) return null;
   if (!response.ok) throw new Error(await apiError(response));
@@ -101,7 +106,7 @@ export interface QueuedTask {
   id: string;
   title: string;
   prompt: string;
-  activity_id: "research-report" | "software-development" | "planning-strategy" | null;
+  activity_id: "research-report" | "software-development" | "planning-strategy" | "data-analysis" | "code-migration" | null;
   priority: "low" | "medium" | "high";
   agent_selection: "automatic" | "manual";
   selected_agents: string[] | null;
@@ -166,6 +171,63 @@ export async function reviewExecutionPlan(taskId:string,approved:boolean,editedS
   const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/plan/approve`,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({approved,edited_steps:editedSteps})});
   if(!response.ok) throw new Error(await apiError(response));
   return response.json() as Promise<ExecutionPlan>;
+}
+export async function updateExecutionPlan(taskId:string,steps:PlanStep[]):Promise<ExecutionPlan>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/plan`,{method:"PUT",credentials:"include",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({steps})});
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<ExecutionPlan>;
+}
+
+export interface AgentStepRun{id:string;agent_id:string;position:number;status:string;attempt:number;output:{content?:string;model?:string}|null;error:string|null;started_at:string|null;completed_at:string|null}
+export interface TaskRun{id:string;task_id:string;status:string;current_step:number;started_at:string|null;completed_at:string|null;error:string|null;created_at:string;steps:AgentStepRun[]}
+export interface ResultSource{id:string;title:string;url:string|null;provider:string}
+export interface ResultClaim{id:string;text:string;status:"unverified"|"verified"|"contradicted"|"unsupported";confidence:number;verification_reason?:string|null;source_refs:string[]}
+export interface ResultDatasetPoint{label:string;value:number;source_id:string}
+export interface ResultDatasetSeries{name:string;points:ResultDatasetPoint[]}
+export interface ResultDataset{title:string;chart_type:"line"|"bar";x_label:string;y_label:string;unit:string;series:ResultDatasetSeries[]}
+export interface ResultTimelineEvent{date:string;label:string;source_id:string}
+export interface ResultTimeline{request_id:string;title:string;events:ResultTimelineEvent[]}
+export interface TaskResult{id:string;task_id:string;content:string;structured_output:{model?:string;steps?:Array<{agent_id:string;content:string;model:string}>;sources?:ResultSource[];claims?:ResultClaim[];datasets?:ResultDataset[];timelines?:ResultTimeline[];sandbox_artifacts?:Array<{filename:string;content_type:string;base64:string}>;sandbox_execution?:{stdout?:string;stderr?:string;exit_code?:number;timed_out?:boolean;error?:string|null};visual_requirement?:{visual_requested:boolean;visual_type:string|null;visual_requests?:Array<{request_id:string;title:string;visual_type:string}>};visual_notes?:Array<{request_id:string;title:string;status:"rendered"|"omitted";reason:string}>}|null;created_at:string;updated_at:string}
+export async function prepareTask(taskId:string):Promise<QueuedTask>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/prepare`,{method:"POST",credentials:"include",headers:{Accept:"application/json"}});
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<QueuedTask>;
+}
+export async function executeTask(taskId:string):Promise<TaskRun>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/execute`,{method:"POST",credentials:"include",headers:{Accept:"application/json"}});
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<TaskRun>;
+}
+export async function retryFailedTask(taskId:string):Promise<TaskRun>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/retry`,{method:"POST",credentials:"include",headers:{Accept:"application/json"}});
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<TaskRun>;
+}
+export async function getTaskRun(taskId:string):Promise<TaskRun|null>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/run`,{credentials:"include",headers:{Accept:"application/json"}});
+  if(response.status===404)return null;
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<TaskRun>;
+}
+export async function getTaskResult(taskId:string):Promise<TaskResult|null>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/result`,{credentials:"include",headers:{Accept:"application/json"}});
+  if(response.status===404)return null;
+  if(!response.ok) throw new Error(await apiError(response));
+  return response.json() as Promise<TaskResult>;
+}
+export async function downloadTaskResult(taskId:string,format:"pdf"|"docx"):Promise<void>{
+  const response=await fetch(`${API_BASE_URL}/api/tasks/${taskId}/result.${format}`,{credentials:"include",headers:{Accept:format==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}});
+  if(!response.ok) throw new Error(await apiError(response));
+  const disposition=response.headers.get("Content-Disposition") ?? "";
+  const filename=disposition.match(/filename="?([^";]+)"?/i)?.[1] ?? `orchestai-result.${format}`;
+  const url=URL.createObjectURL(await response.blob());
+  const anchor=document.createElement("a");
+  anchor.href=url;
+  anchor.download=filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function cancelTask(taskId: string): Promise<QueuedTask> {

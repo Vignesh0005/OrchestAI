@@ -17,9 +17,21 @@ class Settings:
     app_version: str = os.getenv("APP_VERSION", "0.1.0")
     environment: str = os.getenv("APP_ENV", "development")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+    ollama_api_key: str = os.getenv("OLLAMA_API_KEY", "")
+    ollama_cloud_mode: bool = os.getenv("OLLAMA_CLOUD_MODE", "false").lower() == "true"
     ollama_timeout_seconds: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "10"))
     general_model: str = os.getenv("GENERAL_MODEL", "ministral-3:8b")
     coding_model: str = os.getenv("CODING_MODEL", "deepseek-coder-v2:16b")
+    analysis_model: str = os.getenv("ANALYSIS_MODEL", "gpt-oss:120b-cloud")
+    clarification_model_migration: str = os.getenv("CLARIFICATION_MODEL_MIGRATION", "gpt-oss:20b-cloud")
+    migration_analysis_model: str = os.getenv("MIGRATION_ANALYSIS_MODEL", "gpt-oss:120b-cloud")
+    code_migration_model: str = os.getenv("CODE_MIGRATION_MODEL", "gpt-oss:120b-cloud")
+    behavior_comparison_model: str = os.getenv("BEHAVIOR_COMPARISON_MODEL", "gpt-oss:120b-cloud")
+    report_model_migration: str = os.getenv("REPORT_MODEL_MIGRATION", "gpt-oss:20b-cloud")
+    sandbox_image: str = os.getenv("SANDBOX_IMAGE", "orchestai-python-sandbox:latest")
+    search_provider: str = os.getenv("SEARCH_PROVIDER", "disabled").lower()
+    exa_api_key: str = os.getenv("EXA_API_KEY", "")
+    search_max_results: int = int(os.getenv("SEARCH_MAX_RESULTS", "5"))
     database_url: str | None = os.getenv("DATABASE_URL")
     db_host: str = os.getenv("DB_HOST", "127.0.0.1")
     db_port: int = int(os.getenv("DB_PORT", "5432"))
@@ -31,6 +43,7 @@ class Settings:
     session_lifetime_hours: int = int(os.getenv("SESSION_LIFETIME_HOURS", "24"))
     secure_cookies: bool = os.getenv("SECURE_COOKIES", "false").lower() == "true"
     enable_demo_account: bool = os.getenv("ENABLE_DEMO_ACCOUNT", "false").lower() == "true"
+    automatic_queue_enabled: bool = os.getenv("AUTOMATIC_QUEUE_ENABLED", "true").lower() == "true"
     cors_origins: tuple[str, ...] = _csv(
         os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
     )

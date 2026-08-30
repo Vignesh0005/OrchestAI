@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas import ClaimPayload, TestEvidencePayload as EvidencePayload
-from app.services.pipeline import AGENTS, code_review_blocks_release, decide_quality_gate, decide_testing_gate
+from app.services.pipeline import ACTIVITY_PIPELINES, AGENTS, code_review_blocks_release, decide_quality_gate, decide_testing_gate
 
 
 def test_citation_sourcing_uses_hook_execution_model() -> None:
@@ -37,6 +37,10 @@ def test_software_pipeline_execution_types_and_gate() -> None:
     assert decide_testing_gate(True, True, 1).action == "continue-with-qualified-output"
     assert decide_testing_gate(False, False, 0).unresolved_claim_ids == ("tests-not-run",)
     assert code_review_blocks_release(["advisory", "blocking"])
+    assert ACTIVITY_PIPELINES["software-development"] == (
+        "cross-file-consistency", "clarification", "design", "coding", "dependency-assumptions", "edge-case-enumeration",
+        "testing", "code-review", "documentation-generator", "report",
+    )
 
 
 def test_test_cannot_pass_without_execution_evidence() -> None:

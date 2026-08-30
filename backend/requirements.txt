@@ -10,4 +10,9 @@ psycopg[binary]==3.2.9
 python-multipart==0.0.20
 pypdf==6.0.0
 python-docx==1.2.0
+reportlab==4.4.3
+Pillow==12.0.0
+pypdfium2==4.30.0
+pytesseract==0.3.13
+openpyxl==3.1.5
 uvicorn[standard]==0.34.3

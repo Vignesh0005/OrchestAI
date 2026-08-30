@@ -1,6 +1,6 @@
 # OrchestAI Backend
 
-Stage 1 FastAPI service for the OrchestAI frontend and remote Ollama laptop.
+FastAPI service for OrchestAI's activity-first multi-agent workflows.
 
 ## Run locally
 
@@ -16,7 +16,29 @@ Alternatively, from the backend directory run:
 .\start.ps1
 ```
 
-Update `OLLAMA_BASE_URL` in `.env` to the second laptop's LAN address before testing Ollama. The remote computer must allow the FastAPI computer to reach Ollama on port `11434`; do not expose that port to the public internet.
+## Ollama Cloud-only setup
+
+Sign in and register the Cloud model through the local Ollama proxy:
+
+```powershell
+ollama signin
+ollama pull gpt-oss:20b-cloud
+ollama list
+```
+
+Use this backend configuration:
+
+```env
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_CLOUD_MODE=true
+OLLAMA_TIMEOUT_SECONDS=120
+GENERAL_MODEL=gpt-oss:20b-cloud
+CODING_MODEL=gpt-oss:20b-cloud
+```
+
+The localhost URL is only the authenticated Ollama proxy; inference is executed by the explicitly named `:cloud` model. OrchestAI never falls back to a local model. A Cloud authentication, quota, availability, or model error is surfaced as a workflow failure.
+
+For direct `https://ollama.com` API access instead, set `OLLAMA_BASE_URL=https://ollama.com`, configure `OLLAMA_API_KEY`, and use direct Cloud API model names without the `-cloud` suffix.
 
 ## PostgreSQL authentication setup
 
@@ -65,6 +87,17 @@ The current migrations preserve an existing authentication/task database and add
 - `GET/POST /api/tasks/{task_id}/documents`
 
 Document upload accepts task-owned PDF, DOCX, TXT, and CSV files up to 10 MB for Research & Report and Planning & Strategy. Files are extracted in memory; the current Stage 1 database stores extracted text and metadata rather than loose raw files.
+
+Scanned/image-only PDFs use a local OCR fallback. Install the Python requirements and Tesseract 5 on Windows:
+
+```powershell
+python -m pip install -r requirements.txt
+winget install --id tesseract-ocr.tesseract --exact
+```
+
+OCR is invoked only when normal PDF extraction finds almost no selectable text. It processes at most 20 pages, records confidence/truncation metadata, and asks for confirmation when extraction confidence is low.
+
+Approved tasks are automatically executed by a single priority-aware worker (`AUTOMATIC_QUEUE_ENABLED=true`). Failed workflows can be resumed with `POST /api/tasks/{task_id}/retry`; completed steps and evidence are preserved and execution restarts at the failed step.
 ## Portable demo login
 
 For a cloned copy that should run without installing PostgreSQL, use:
@@ -81,3 +114,12 @@ This creates an ignored local SQLite database, applies all migrations, and seeds
 - Password: `OrchestAI-Demo-2026!`
 
 The fixed account is rejected outside `APP_ENV=development`. Normal `start.ps1` does not create it unless `ENABLE_DEMO_ACCOUNT=true` is explicitly configured. Never use the demo launcher for a deployed instance.
+# Data-analysis sandbox
+
+The **Data Analysis & Insights** activity executes model-written Python in an isolated Docker container. Install Docker Desktop, start its engine, and build the image once from the `backend` directory:
+
+```powershell
+docker build -t orchestai-python-sandbox:latest .\sandbox
+```
+
+The runtime disables networking, uses a read-only container filesystem, permits writes only to the output mount and `/tmp`, and caps each execution at one CPU, 512 MB RAM, 128 processes, and 30 seconds. If Docker or the image is unavailable, analysis is reported as not computed; OrchestAI does not ask the language model to guess the missing result.

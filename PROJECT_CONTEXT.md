@@ -28,7 +28,7 @@
 - Session restoration after browser refresh; an authenticated user returns to the signed-in section recorded in the `#app/...` URL while the HttpOnly session remains valid.
 - Signed-in navigation for Dashboard, New Task, Task History, Agents & Activities, and Ollama System.
 - Activity-first Agents & Activities catalogue with expandable workflows and inspectable agent details.
-- Three aligned initial activities: Research & Report, Software Development, and Planning & Strategy.
+- Three aligned initial activities: Research & Report, Software Design & Code Advisory, and Planning & Strategy.
 - Activity-specific specialist definitions, including Verification, Synthesis, Citation/Sourcing, Option Generation, Risk/Constraint, Prioritization/Decision, and Roadmap alongside the shared and software-development agents.
 - FastAPI is the single source of truth for the agent catalogue and activity pipelines through `/api/agents` and `/api/activities`; the frontend fetches these definitions and does not maintain duplicate agent chains.
 - New Task activity selection, editable request, low/medium/high priority, automatic/manual agent selection, and responsive activity-specific manual agent choices. The selected activity is persisted with every new task and displayed in Task History.
@@ -47,7 +47,7 @@
 - Backend validation accepts the complete initial specialist catalogue, including Clarification and Coding.
 - Automated backend coverage currently passes 7 tests; the frontend lint and production build pass.
 
-## Pending Stage 1 work
+## Pending Stage 1 work (historical checklist; most items below are now implemented)
 
 0. Rebrush the signed-in frontend profile area: improve the sidebar profile presentation, account details, profile controls, sign-out placement, collapsed-sidebar behavior, and mobile responsiveness.
 1. Build activity-specific intake forms and the Clarification Agent question flow.
@@ -61,6 +61,8 @@
 9. Connect and validate Ollama model execution, automatic internal model selection, timeouts, cancellation, and failure handling.
 10. Demonstrate the configured remote Ollama laptop through the Stage 1 LAN connection.
 11. Add integration/end-to-end tests for authentication refresh, activity selection, queue processing, workflow execution, and failure recovery.
+
+Current update: local scanned-PDF OCR fallback, automatic priority-aware execution of approved tasks, and retry-from-failed-step are implemented. Backend coverage is now 70 tests. Remaining work is primarily browser-level end-to-end coverage, production hardening, streaming events, and the profile UI rebrush.
 
 ## Stage 1 backend progress
 
@@ -100,7 +102,7 @@ Activity types and agents must remain separate. Activities represent user goals;
 Implement these first:
 
 1. Research and Report
-2. Software Development
+2. Software Design & Code Advisory
 3. Planning and Strategy
 
 Add Data Analysis and Document/Content Creation after the initial orchestration pipeline is stable. File-based Data Analysis must wait until upload handling and safe data processing are implemented.
@@ -121,7 +123,7 @@ Potential later agents include Testing, Data Analysis, Visualization, Risk, and 
 ## Activity-to-agent defaults
 
 - Research and Report: Clarification, Research, Analysis, Evaluation, Report.
-- Software Development: Clarification, Design, Coding, Testing, Code Review, Report.
+- Software Design & Code Advisory: Clarification, Design, Coding, Testing, Code Review, Report.
 - Planning and Strategy: Clarification, Research, Analysis, Planning, Evaluation, Report. Risk is added later.
 
 These are defaults only. The Orchestrator may adapt the selection based on the intake answers, and the user should be able to review or modify the proposed plan before execution.
@@ -192,7 +194,8 @@ Research and strategy no longer share a generic evaluation/report pipeline.
 - Persistent execution foundations include task runs, agent-step runs, execution events, final results, clarification questions, execution plans, and task-owned document records.
 - Clarification answer and plan review/approval APIs are implemented and enforce task ownership.
 - Research & Report and Planning & Strategy accept task-owned PDF, DOCX, TXT, and CSV uploads up to 10 MB; extraction occurs in memory and extracted text plus metadata is persisted for later retrieval integration.
+- Deferred document enhancement: add local OCR fallback for scanned/image-only PDFs and optional image uploads. Prefer Tesseract initially to preserve the local-first privacy model; invoke OCR only when normal text extraction returns no usable text, enforce page/image and processing limits, record that OCR was used, and surface low-confidence extraction warnings to the user.
 - The sidebar profile has a refined signed-in identity card, and obsolete starter-preview tests have been replaced with OrchestAI rendering/catalogue tests.
-- Software Development now preserves audit lineage from requirement IDs through design decisions, code changes, executed test evidence, review findings, and the final report. Testing is a quality gate with one automatic Coding revision; unexecuted tests can only be `not_run`. Blocking security review findings prevent production-ready status.
+- Software Design & Code Advisory preserves audit lineage from requirement IDs through design decisions, proposed code changes, test proposals, review findings, and the final report. Until an isolated execution workspace is implemented, tests remain `not_run` and the activity must not claim to modify or execute a real repository.
 - The pre-Ollama task checkpoint UI is complete: Task History rows open persistent `#app/task/{id}` details, waiting-for-input/approval statuses are visible, clarification answers can be submitted, and execution-plan steps can be reviewed, edited, approved, or rejected. Ollama later supplies the questions and draft plan; it does not require a new interaction flow.
 - Cloned repositories can use `backend/start_demo.ps1` for a portable SQLite-backed demo login (`demo@orchestai.local` / `OrchestAI-Demo-2026!`). The seed is explicitly development-only and disabled during normal startup unless `ENABLE_DEMO_ACCOUNT=true`; database files remain excluded from Git.

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -52,6 +52,9 @@ class TaskSource(Base):
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str] = mapped_column(String(500))
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider: Mapped[str] = mapped_column(String(40), default="unknown")
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -64,6 +67,7 @@ class Claim(Base):
     text: Mapped[str] = mapped_column(Text)
     confidence: Mapped[float] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(20), default="unverified", index=True)
+    verification_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     parent_claim_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     source_refs: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -157,6 +161,8 @@ class TaskDocument(Base):
     size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     extracted_text: Mapped[str] = mapped_column(Text)
+    raw_content: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    structured_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 

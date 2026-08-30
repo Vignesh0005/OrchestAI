@@ -81,6 +81,7 @@ class ClaimPayload(BaseModel):
     source_refs: list[UUID] = Field(default_factory=list)
     confidence: float = Field(ge=0, le=1)
     status: Literal["unverified", "verified", "contradicted", "unsupported"] = "unverified"
+    verification_reason: str | None = None
 
 
 class AgentOutput(BaseModel):
@@ -128,7 +129,7 @@ class AuthResponse(BaseModel):
 
 class TaskCreateRequest(BaseModel):
     prompt: str = Field(min_length=20, max_length=10_000)
-    activity_id: Literal["research-report", "software-development", "planning-strategy"]
+    activity_id: Literal["research-report", "software-development", "planning-strategy", "data-analysis", "code-migration"]
     priority: Literal["low", "medium", "high"] = "medium"
     agent_selection: Literal["automatic", "manual"] = "automatic"
     selected_agents: list[str] | None = None
@@ -144,6 +145,10 @@ class TaskCreateRequest(BaseModel):
             "evaluation", "verification", "synthesis", "citation-sourcing", "report",
             "option-generation", "risk-constraint", "prioritization-decision", "roadmap",
             "design", "testing", "code-review",
+            "data-profiling", "computation", "insight-generation",
+            "migration-analysis", "code-migration", "behavior-comparison",
+            "dependency-assumptions", "edge-case-enumeration", "documentation-generator",
+            "cross-file-consistency",
         }
         if any(item not in allowed for item in cleaned):
             raise ValueError("One or more selected agents are invalid.")
@@ -210,6 +215,51 @@ class ExecutionPlanResponse(BaseModel):
     updated_at: datetime
 
 
+class AgentStepRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    agent_id: str
+    position: int
+    status: str
+    attempt: int
+    output: dict | None
+    error: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class TaskRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    task_id: UUID
+    status: str
+    current_step: int
+    started_at: datetime | None
+    completed_at: datetime | None
+    error: str | None
+    created_at: datetime
+    steps: list[AgentStepRunResponse] = Field(default_factory=list)
+
+
+class ExecutionEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    run_id: UUID
+    event_type: str
+    payload: dict
+    created_at: datetime
+
+
+class TaskResultResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    task_id: UUID
+    content: str
+    structured_output: dict | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class TaskDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -218,6 +268,7 @@ class TaskDocumentResponse(BaseModel):
     content_type: str
     size_bytes: int
     sha256: str
+    structured_metadata: dict | None = None
     created_at: datetime
 
 

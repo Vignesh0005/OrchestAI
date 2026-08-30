@@ -1,7 +1,10 @@
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from uuid import UUID
 
-from app.database import Base, engine
+from app.database import Base, SessionLocal, engine
 from app.main import app
+from app.models import Task, TaskResult
 
 client = TestClient(app)
 
@@ -19,6 +22,13 @@ def create_task(activity_id: str = "research-report") -> dict:
     response = client.post("/api/tasks", json={"prompt": "Prepare a sufficiently detailed workflow task for testing.", "activity_id": activity_id, "priority": "medium", "agent_selection": "automatic"})
     assert response.status_code == 201
     return response.json()
+
+
+def test_uncreated_workflow_resources_return_null_without_errors() -> None:
+    task = create_task()
+    assert client.get(f"/api/tasks/{task['id']}/plan").json() is None
+    assert client.get(f"/api/tasks/{task['id']}/run").json() is None
+    assert client.get(f"/api/tasks/{task['id']}/result").json() is None
 
 
 def test_clarification_and_plan_approval_flow() -> None:
@@ -48,8 +58,42 @@ def test_text_document_upload_is_task_owned_and_extracted() -> None:
 
 def test_document_upload_rejects_unsupported_activity_and_type() -> None:
     software = create_task("software-development")
-    rejected_activity = client.post(f"/api/tasks/{software['id']}/documents", files={"file": ("brief.txt", b"content", "text/plain")})
-    assert rejected_activity.status_code == 409
+    accepted_source = client.post(f"/api/tasks/{software['id']}/documents", files={"file": ("main.py", b"from helper import work", "text/x-python")})
+    assert accepted_source.status_code == 201
+    rejected_source_type = client.post(f"/api/tasks/{software['id']}/documents", files={"file": ("brief.txt", b"content", "text/plain")})
+    assert rejected_source_type.status_code == 415
     research = create_task()
     rejected_type = client.post(f"/api/tasks/{research['id']}/documents", files={"file": ("script.exe", b"content", "application/octet-stream")})
     assert rejected_type.status_code == 415
+
+
+def test_software_advisory_accepts_three_related_source_files() -> None:
+    task = create_task("software-development")
+    sources = {
+        "models.py": b"class User:\n    pass\n",
+        "service.py": b"from models import User\n\ndef create():\n    return User()\n",
+        "main.py": b"from service import create\n\nprint(create())\n",
+    }
+    for filename, content in sources.items():
+        response = client.post(f"/api/tasks/{task['id']}/documents", files={"file": (filename, content, "text/x-python")})
+        assert response.status_code == 201
+    listed = client.get(f"/api/tasks/{task['id']}/documents")
+    assert {item["filename"] for item in listed.json()} == set(sources)
+    fourth = client.post(f"/api/tasks/{task['id']}/documents", files={"file": ("extra.py", b"pass\n", "text/x-python")})
+    assert fourth.status_code == 409
+
+
+def test_result_exports_are_available_for_every_reporting_activity() -> None:
+    for activity_id in ("research-report", "planning-strategy", "software-development"):
+        task_data = create_task(activity_id)
+        with SessionLocal() as db:
+            task = db.scalar(select(Task).where(Task.id == UUID(task_data["id"])))
+            db.add(TaskResult(task_id=task.id, content=f"# {activity_id}\n\nCompleted report.", structured_output={"sources": [], "claims": [], "datasets": []}))
+            task.status = "completed"
+            db.commit()
+        pdf = client.get(f"/api/tasks/{task_data['id']}/result.pdf")
+        word = client.get(f"/api/tasks/{task_data['id']}/result.docx")
+        assert pdf.status_code == 200
+        assert pdf.headers["content-type"] == "application/pdf"
+        assert word.status_code == 200
+        assert word.headers["content-type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

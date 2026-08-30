@@ -32,6 +32,7 @@ class ProvenanceRegistry:
                 text=claim.text,
                 confidence=claim.confidence,
                 status=claim.status,
+                verification_reason=claim.verification_reason,
                 parent_claim_ids=[str(parent_id) for parent_id in claim.parent_claim_ids],
                 source_refs=[str(source_id) for source_id in claim.source_refs],
             ))
