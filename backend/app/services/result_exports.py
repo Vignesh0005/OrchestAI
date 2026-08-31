@@ -17,7 +17,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
-from reportlab.platypus import Image as PDFImage, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle, XPreformatted
+from reportlab.platypus import Image as PDFImage, KeepTogether, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle, XPreformatted
 
 
 ACCENT = "4F46D8"
@@ -127,22 +127,26 @@ def _timeline_png(timeline: dict) -> bytes:
 
 
 def _append_docx_charts(document: Document, structured: dict | None) -> None:
+    figure_number = 1
     for dataset in _datasets(structured):
         image = BytesIO(_chart_png(dataset))
         paragraph = document.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.add_run().add_picture(image, width=Inches(6.5))
-        caption = document.add_paragraph(f"Figure: {dataset.get('title', 'Data visualization')}")
+        unit = f"; unit: {dataset['unit']}" if dataset.get("unit") else ""
+        caption = document.add_paragraph(f"Figure {figure_number}. {dataset.get('title', 'Data visualization')} ({dataset.get('x_label', 'Category')} by {dataset.get('y_label', 'Value')}{unit})")
         caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
         caption.runs[0].italic = True
         caption.runs[0].font.size = Pt(9)
         caption.runs[0].font.color.rgb = RGBColor.from_string(MUTED)
+        figure_number += 1
     for timeline in _timelines(structured):
         paragraph = document.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.add_run().add_picture(BytesIO(_timeline_png(timeline)), width=Inches(6.5))
-        caption = document.add_paragraph(f"Figure: {timeline.get('title', 'Timeline')}")
+        caption = document.add_paragraph(f"Figure {figure_number}. {timeline.get('title', 'Timeline')}")
         caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        figure_number += 1
 
 
 def _blocks(markdown: str):
@@ -242,6 +246,7 @@ def _configure_docx(document: Document) -> None:
         style = styles[style_name]
         style.font.name, style.font.size, style.font.color.rgb = "Calibri", Pt(size), RGBColor.from_string(ACCENT)
         style.paragraph_format.space_before, style.paragraph_format.space_after = Pt(before), Pt(after)
+        style.paragraph_format.keep_with_next = True
     header = section.header.paragraphs[0]
     header.text = "ORCHESTAI  |  RESULT"
     header.runs[0].font.size, header.runs[0].font.color.rgb = Pt(8), RGBColor.from_string(MUTED)
@@ -274,7 +279,7 @@ def _append_docx_evidence(document: Document, structured: dict | None) -> None:
         return
     catalog = {str(source.get("id")): source for source in sources}
     document.add_page_break()
-    document.add_heading("Verification and sources", level=1)
+    document.add_heading("Appendix A — Verification and sources", level=1)
     document.add_paragraph("This appendix contains the evidence trace. Internal registry identifiers are intentionally omitted.")
     for claim in claims:
         paragraph = document.add_paragraph()
@@ -296,12 +301,54 @@ def _append_docx_evidence(document: Document, structured: dict | None) -> None:
                     _add_docx_hyperlink(source_line, str(source.get("title") or source["url"]), str(source["url"]))
                 else:
                     source_line.add_run(str(source.get("title") or "Uploaded document"))
+    if sources:
+        document.add_heading("Source catalogue", level=2)
+        seen: set[str] = set()
+        for number, source in enumerate(sources, 1):
+            identity = str(source.get("url") or source.get("title") or source.get("id"))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            paragraph = document.add_paragraph(style="List Number")
+            label = str(source.get("title") or source.get("filename") or "Uploaded document")
+            paragraph.add_run(label).bold = True
+            if source.get("provider"):
+                paragraph.add_run(f" — {source['provider']}")
+            if source.get("url"):
+                paragraph.add_run(" — ")
+                _add_docx_hyperlink(paragraph, str(source["url"]), str(source["url"]))
+
+
+def _contents(blocks: list[tuple[str, object]]) -> list[tuple[int, str]]:
+    return [(value[0], _plain(value[1])) for kind, value in blocks if kind == "heading"]
+
+
+def _add_docx_contents(document: Document, headings: list[tuple[int, str]]) -> None:
+    if not headings:
+        return
+    document.add_page_break()
+    document.add_heading("Table of contents", level=1)
+    for level, text in headings:
+        paragraph = document.add_paragraph()
+        paragraph.paragraph_format.left_indent = Inches(0.22 * max(level - 1, 0))
+        paragraph.add_run(text)
+    document.add_page_break()
 
 
 def build_docx(title: str, markdown: str, structured: dict | None) -> tuple[str, bytes]:
     document = Document()
     _configure_docx(document)
-    for kind, value in _blocks(presentation_markdown(markdown)):
+    blocks = list(_blocks(presentation_markdown(markdown)))
+    if blocks and blocks[0][0] == "heading" and _plain(blocks[0][1][1]).casefold() == title.casefold():
+        blocks.pop(0)
+    title_paragraph = document.add_paragraph()
+    title_run = title_paragraph.add_run(title)
+    title_run.bold, title_run.font.size, title_run.font.color.rgb = True, Pt(26), RGBColor.from_string(INK)
+    document.add_paragraph("OrchestAI generated report")
+    _add_docx_contents(document, _contents(blocks))
+    table_number = 1
+    code_number = 1
+    for kind, value in blocks:
         if kind == "heading":
             level, text = value
             if level == 1:
@@ -316,11 +363,17 @@ def build_docx(title: str, markdown: str, structured: dict | None) -> tuple[str,
             _add_docx_inline(paragraph, value)
         elif kind == "table":
             rows = value
+            caption = document.add_paragraph(f"Table {table_number}. Report data")
+            caption.runs[0].italic = True
+            table_number += 1
             table = document.add_table(rows=len(rows), cols=max(len(row) for row in rows))
             table.style = "Table Grid"
             table.autofit = False
             widths = [Inches(6.5 / len(table.columns))] * len(table.columns)
             for row_index, row in enumerate(rows):
+                row_properties = table.rows[row_index]._tr.get_or_add_trPr()
+                cant_split = OxmlElement("w:cantSplit")
+                row_properties.append(cant_split)
                 for column_index, cell_text in enumerate(row):
                     cell = table.cell(row_index, column_index)
                     cell.width = widths[column_index]
@@ -331,10 +384,14 @@ def build_docx(title: str, markdown: str, structured: dict | None) -> tuple[str,
                         shading = OxmlElement("w:shd")
                         shading.set(qn("w:fill"), "F2F4F7")
                         cell._tc.get_or_add_tcPr().append(shading)
+                        repeat = OxmlElement("w:tblHeader")
+                        repeat.set(qn("w:val"), "true")
+                        row_properties.append(repeat)
         elif kind == "code":
             language, code = value
             label = document.add_paragraph()
-            label_run = label.add_run(language.upper() or "CODE")
+            label_run = label.add_run(f"Code listing {code_number}. {language.upper() or 'CODE'}")
+            code_number += 1
             label_run.bold, label_run.font.size, label_run.font.color.rgb = True, Pt(8), RGBColor.from_string(MUTED)
             for code_line in code.splitlines() or [""]:
                 paragraph = document.add_paragraph()
@@ -385,43 +442,65 @@ def build_pdf(title: str, markdown: str, structured: dict | None) -> tuple[str, 
     body = ParagraphStyle("OrchestAIBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=10.5, leading=15, textColor=colors.HexColor(f"#{INK}"), spaceAfter=8)
     heading = {
         1: ParagraphStyle("Title", parent=body, fontName="Helvetica-Bold", fontSize=24, leading=28, spaceAfter=15),
-        2: ParagraphStyle("H1", parent=body, fontName="Helvetica-Bold", fontSize=16, leading=20, textColor=colors.HexColor(f"#{ACCENT}"), spaceBefore=12, spaceAfter=8),
-        3: ParagraphStyle("H2", parent=body, fontName="Helvetica-Bold", fontSize=13, leading=17, textColor=colors.HexColor(f"#{ACCENT}"), spaceBefore=10, spaceAfter=6),
+        2: ParagraphStyle("H1", parent=body, fontName="Helvetica-Bold", fontSize=16, leading=20, textColor=colors.HexColor(f"#{ACCENT}"), spaceBefore=12, spaceAfter=8, keepWithNext=True),
+        3: ParagraphStyle("H2", parent=body, fontName="Helvetica-Bold", fontSize=13, leading=17, textColor=colors.HexColor(f"#{ACCENT}"), spaceBefore=10, spaceAfter=6, keepWithNext=True),
     }
     code_style = ParagraphStyle("OrchestAICode", parent=body, fontName="Courier", fontSize=7.2, leading=9, leftIndent=8, rightIndent=8, backColor=colors.HexColor("#F2F4F7"), borderPadding=7, spaceBefore=5, spaceAfter=9)
-    story = []
-    for kind, value in _blocks(presentation_markdown(markdown)):
+    blocks = list(_blocks(presentation_markdown(markdown)))
+    if blocks and blocks[0][0] == "heading" and _plain(blocks[0][1][1]).casefold() == title.casefold():
+        blocks.pop(0)
+    story = [Paragraph(escape(title), heading[1]), Paragraph("OrchestAI generated report", body)]
+    contents = _contents(blocks)
+    if contents:
+        story.extend((PageBreak(), Paragraph("Table of contents", heading[2])))
+        for level, text in contents:
+            toc_style = ParagraphStyle(f"TOC{level}", parent=body, leftIndent=max(level - 1, 0) * 14, spaceAfter=4)
+            story.append(Paragraph(escape(text), toc_style))
+        story.append(PageBreak())
+    table_number = 1
+    code_number = 1
+    for kind, value in blocks:
         if kind == "heading":
             level, text = value
             story.append(Paragraph(_pdf_inline(text), heading[level]))
         elif kind == "bullet":
             story.append(Paragraph(f"&#8226;&nbsp;&nbsp;{_pdf_inline(value)}", body))
         elif kind == "table":
+            story.append(Paragraph(f"<i>Table {table_number}. Report data</i>", body))
+            table_number += 1
             rows = [[Paragraph(_pdf_inline(cell), body) for cell in row] for row in value]
-            table = Table(rows, colWidths=[6.5 * inch / len(rows[0])] * len(rows[0]), repeatRows=1)
+            table = LongTable(rows, colWidths=[6.5 * inch / len(rows[0])] * len(rows[0]), repeatRows=1, splitByRow=1)
             table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F2F4F7")), ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor(f"#{INK}")), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D7DBE4")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
             story.extend((table, Spacer(1, 8)))
         elif kind == "code":
             language, code = value
-            story.append(Paragraph(escape(language.upper() or "CODE"), ParagraphStyle("CodeLabel", parent=body, fontName="Helvetica-Bold", fontSize=8, textColor=colors.HexColor(f"#{MUTED}"), spaceBefore=5, spaceAfter=3)))
+            story.append(Paragraph(f"Code listing {code_number}. {escape(language.upper() or 'CODE')}", ParagraphStyle("CodeLabel", parent=body, fontName="Helvetica-Bold", fontSize=8, textColor=colors.HexColor(f"#{MUTED}"), spaceBefore=5, spaceAfter=3)))
+            code_number += 1
             story.append(XPreformatted(escape(code), code_style))
         else:
             story.append(Paragraph(_pdf_inline(value), body))
+    figure_number = 1
     for dataset in _datasets(structured):
         chart = BytesIO(_chart_png(dataset))
-        story.extend((Spacer(1, 10), PDFImage(chart, width=6.5 * inch, height=3.52 * inch), Paragraph(f"Figure: {escape(str(dataset.get('title') or 'Data visualization'))}", body)))
+        unit = f"; unit: {dataset['unit']}" if dataset.get("unit") else ""
+        caption = f"Figure {figure_number}. {dataset.get('title') or 'Data visualization'} ({dataset.get('x_label', 'Category')} by {dataset.get('y_label', 'Value')}{unit})"
+        story.extend((Spacer(1, 10), KeepTogether([PDFImage(chart, width=6.5 * inch, height=3.52 * inch), Paragraph(f"<i>{escape(caption)}</i>", body)])))
+        figure_number += 1
     for timeline in _timelines(structured):
         chart = BytesIO(_timeline_png(timeline))
-        story.extend((Spacer(1, 10), PDFImage(chart, width=6.5 * inch, height=2 * inch), Paragraph(f"Figure: {escape(str(timeline.get('title') or 'Timeline'))}", body)))
+        story.extend((Spacer(1, 10), KeepTogether([PDFImage(chart, width=6.5 * inch, height=2 * inch), Paragraph(f"<i>Figure {figure_number}. {escape(str(timeline.get('title') or 'Timeline'))}</i>", body)])))
+        figure_number += 1
     for artifact in (structured or {}).get("sandbox_artifacts", []):
         if str(artifact.get("content_type", "")).startswith("image/") and artifact.get("base64"):
             image = BytesIO(base64.b64decode(artifact["base64"]))
-            story.extend((Spacer(1, 10), PDFImage(image, width=6.5 * inch, height=3.8 * inch), Paragraph(f"Figure: {escape(str(artifact.get('filename') or 'Sandbox-generated chart'))}", body)))
+            caption = f"Figure {figure_number}. {escape(str(artifact.get('filename') or 'Sandbox-generated chart'))}"
+            story.extend((Spacer(1, 10), KeepTogether([PDFImage(image, width=6.5 * inch, height=3.8 * inch), Paragraph(f"<i>{caption}</i>", body)])))
+            figure_number += 1
     structured = structured or {}
     claims, sources = deduplicate_claims(structured.get("claims") or []), structured.get("sources") or []
     if claims or sources:
         catalog = {str(source.get("id")): source for source in sources}
-        story.extend((PageBreak(), Paragraph("Verification and sources", heading[2]), Paragraph("This appendix contains the evidence trace. Internal registry identifiers are intentionally omitted.", body)))
+        story.extend((PageBreak(), Paragraph("Appendix A — Verification and sources", heading[2]), Paragraph("This appendix contains the evidence trace. Internal registry identifiers are intentionally omitted.", body)))
         for claim in claims:
             status = _evidence_status(claim)
             story.append(Paragraph(f"<b>{escape(status)}:</b> {escape(str(claim.get('text') or 'Claim'))}", body))
@@ -435,6 +514,20 @@ def build_pdf(title: str, markdown: str, structured: dict | None) -> tuple[str, 
                     label = escape(str(source.get("title") or source.get("url") or "Uploaded document"))
                     links.append(f'<link href="{escape(str(source["url"]))}" color="#{ACCENT}">{label}</link>' if source.get("url") else label)
                 story.append(Paragraph("<b>Sources:</b> " + "; ".join(links), body))
+        if sources:
+            story.append(Paragraph("Source catalogue", heading[3]))
+            seen: set[str] = set()
+            source_number = 1
+            for source in sources:
+                identity = str(source.get("url") or source.get("title") or source.get("id"))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                label = escape(str(source.get("title") or source.get("filename") or "Uploaded document"))
+                provider = f" — {escape(str(source['provider']))}" if source.get("provider") else ""
+                url = f' — <link href="{escape(str(source["url"]))}" color="#{ACCENT}">{escape(str(source["url"]))}</link>' if source.get("url") else ""
+                story.append(Paragraph(f"{source_number}. <b>{label}</b>{provider}{url}", body))
+                source_number += 1
     pdf = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=inch, leftMargin=inch, topMargin=0.8 * inch, bottomMargin=0.8 * inch, title=title, author="OrchestAI")
     pdf.build(story, onFirstPage=_pdf_footer, onLaterPages=_pdf_footer)
     return _safe_filename(title, "pdf"), buffer.getvalue()

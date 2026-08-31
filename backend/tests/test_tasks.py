@@ -25,7 +25,7 @@ def test_priority_queue_and_cancellation() -> None:
         json={"prompt": "Create a detailed low priority research report.", "activity_id": "research-report", "priority": "low", "agent_selection": "automatic"},
     )
     assert low.status_code == 201
-    assert low.json()["queue_position"] == 1
+    assert low.json()["queue_position"] is None
 
     high = client.post(
         "/api/tasks",
@@ -33,7 +33,16 @@ def test_priority_queue_and_cancellation() -> None:
     )
     assert high.status_code == 201
     assert high.json()["activity_id"] == "software-development"
-    assert high.json()["queue_position"] == 1
+    assert high.json()["queue_position"] is None
+
+    for task in (low.json(), high.json()):
+        plan = client.put(
+            f"/api/tasks/{task['id']}/plan",
+            json={"steps": [{"agent_id": "report", "title": "Report", "description": "Produce the final result."}]},
+        )
+        assert plan.status_code == 200
+        approved = client.post(f"/api/tasks/{task['id']}/plan/approve", json={"approved": True})
+        assert approved.status_code == 200
 
     tasks = client.get("/api/tasks")
     assert tasks.status_code == 200

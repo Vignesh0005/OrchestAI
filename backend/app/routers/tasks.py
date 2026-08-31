@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Task, User
+from app.models import ExecutionPlan, Task, User
 from app.routers.auth import require_current_user
 from app.schemas import TaskCreateRequest, TaskResponse
 
@@ -30,7 +30,9 @@ def _title(prompt: str) -> str:
 def _queue_positions(db: Session) -> dict[UUID, int]:
     queued_ids = db.scalars(
         select(Task.id)
+        .join(ExecutionPlan, ExecutionPlan.task_id == Task.id)
         .where(Task.status == "queued")
+        .where(ExecutionPlan.status == "approved")
         .order_by(priority_order.desc(), Task.created_at.asc(), Task.id.asc())
     ).all()
     return {task_id: index + 1 for index, task_id in enumerate(queued_ids)}

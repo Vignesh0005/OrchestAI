@@ -49,6 +49,9 @@ def test_docx_export_is_valid_and_contains_human_readable_evidence() -> None:
     with ZipFile(BytesIO(payload)) as archive:
         document_xml = archive.read("word/document.xml").decode("utf-8")
         assert "Verification and sources" in document_xml
+        assert "Table of contents" in document_xml
+        assert "Table 1. Report data" in document_xml
+        assert "Figure 1. Price history" in document_xml
         assert "Primary evidence" in document_xml
         assert "Directly supported by the primary source" in document_xml
         assert "Model release timeline" in document_xml
@@ -64,6 +67,9 @@ def test_pdf_export_is_valid_and_contains_result_and_appendix() -> None:
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
     assert "Launch roadmap" in text
     assert "Verification and sources" in text
+    assert "Table of contents" in text
+    assert "Table 1. Report data" in text
+    assert "Figure 1. Price history" in text
     assert "Primary evidence" in text
     assert "Directly supported by the primary source" in text
     assert "Model release timeline" in text
