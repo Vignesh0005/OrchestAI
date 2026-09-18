@@ -1,6 +1,7 @@
 from io import BytesIO
 
 from reportlab.pdfgen import canvas
+from PIL import Image
 
 from app.routers import documents
 
@@ -26,3 +27,23 @@ def test_image_only_pdf_uses_ocr_fallback(monkeypatch) -> None:
     assert text == "Scanned invoice total 42"
     assert metadata["ocr_used"] is True
     assert metadata["ocr_average_confidence"] == 91.0
+
+
+def test_direct_image_ocr_validates_dimensions_and_returns_confidence(monkeypatch) -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (320, 120), "white").save(buffer, format="PNG")
+    monkeypatch.setattr("app.services.ocr._ocr_image", lambda image: ("Invoice total 42", 88.5))
+    text, metadata = documents.extract_image(buffer.getvalue())
+    assert text == "Invoice total 42"
+    assert metadata["image_format"] == "png"
+    assert metadata["ocr_average_confidence"] == 88.5
+    assert metadata["ocr_low_confidence"] is False
+
+
+def test_direct_image_ocr_rejects_malformed_content() -> None:
+    try:
+        documents.extract_image(b"not-an-image")
+    except documents.OCRUnavailableError as error:
+        assert "malformed" in str(error)
+    else:
+        raise AssertionError("Malformed images must be rejected.")

@@ -32,6 +32,7 @@ from app.services.pipeline import ACTIVITY_PIPELINES, AGENTS
 from app.services.sandbox import SandboxResult, run_sandboxed
 from app.services.migration import cross_file_notice, merge_local_dependencies
 from app.services.cross_file import analyze_source_unit
+from app.services.compiler_validation import validate_source_unit
 from app.services.retrieval import (
     RetrievalService,
     build_claim_search_queries,
@@ -54,6 +55,11 @@ logger = logging.getLogger(__name__)
 def _failure_message(error: Exception) -> str:
     if isinstance(error, httpx.TimeoutException):
         return "The model or external service timed out. Retry this failed step when the service is responsive."
+    if isinstance(error, httpx.ConnectError):
+        return (
+            f"Could not connect to Ollama at {settings.ollama_base_url}. "
+            "Start Ollama (or correct OLLAMA_BASE_URL), confirm the model is available, then retry this failed step."
+        )
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
         if status in {401, 403}:
@@ -482,7 +488,8 @@ Ask zero to three concise questions. Do not ask for information already supplied
                 plan.approved_at = None
             task.status = "waiting_for_input" if questions else "waiting_for_approval"
             db.commit()
-        except Exception as error:
+        except Exception:
+            logger.exception("Task preparation failed for task %s.", task.id)
             task.status = "failed"
             db.commit()
 
@@ -800,6 +807,10 @@ def _software_report_markdown(data: dict) -> str:
                       f"```{file['language']}", file["code"], "```"])
     cross_file = data.get("cross_file_check", {})
     lines.extend(["", "## Cross-file consistency"])
+    compiler = cross_file.get("compiler_validation") or {}
+    if compiler:
+        lines.append(f"- **Compiler validation:** {compiler.get('status', 'unavailable')} ({compiler.get('tool') or compiler.get('language') or 'tool unavailable'})")
+        lines.extend(f"  - {item}" for item in compiler.get("diagnostics", [])[:10])
     for item in cross_file.get("internal_dependencies", []):
         lines.append(f"- `{item['source_file']}` → `{item['target_file']}`: {', '.join(item.get('references', []))}")
     for item in cross_file.get("inconsistencies", []):
@@ -1244,6 +1255,12 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
             answers = db.scalars(select(ClarificationQuestion).where(ClarificationQuestion.task_id == task.id)).all()
             documents = db.scalars(select(TaskDocument).where(TaskDocument.task_id == task.id)).all()
             cross_file_check = analyze_source_unit([{"filename": doc.filename, "code": doc.extracted_text} for doc in documents]) if task.activity_id == "software-development" and documents else {"files": [], "internal_dependencies": [], "external_dependencies": [], "inconsistencies": []}
+            if task.activity_id == "software-development" and documents:
+                cross_file_check["compiler_validation"] = await asyncio.to_thread(
+                    validate_source_unit,
+                    [{"filename": doc.filename, "code": doc.extracted_text} for doc in documents],
+                )
+                _event(db, run.id, "compiler_validation_completed", **cross_file_check["compiler_validation"])
             web_sources = list(db.scalars(select(TaskSource).where(TaskSource.task_id == task.id)))
             visual_requirement = detect_visual_requirement(task.prompt)
             _event(db, run.id, "task_requirements_captured", **visual_requirement)

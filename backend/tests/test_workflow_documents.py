@@ -56,6 +56,15 @@ def test_text_document_upload_is_task_owned_and_extracted() -> None:
     assert len(listed.json()) == 1
 
 
+def test_research_accepts_direct_image_ocr_upload(monkeypatch) -> None:
+    from app.routers import documents
+    task = create_task("research-report")
+    monkeypatch.setattr(documents, "extract_image", lambda _: ("Visible scanned research note", {"kind": "document", "ocr_used": True, "ocr_engine": "tesseract", "ocr_average_confidence": 92.0, "ocr_low_confidence": False}))
+    response = client.post(f"/api/tasks/{task['id']}/documents", files={"file": ("scan.png", b"valid-image-placeholder", "image/png")})
+    assert response.status_code == 201
+    assert response.json()["filename"] == "scan.png"
+
+
 def test_document_upload_rejects_unsupported_activity_and_type() -> None:
     software = create_task("software-development")
     accepted_source = client.post(f"/api/tasks/{software['id']}/documents", files={"file": ("main.py", b"from helper import work", "text/x-python")})

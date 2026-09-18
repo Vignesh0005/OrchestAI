@@ -2,7 +2,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerClarification, cancelRunningTask, cancelTask, createTask, downloadTaskResult, executeTask, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
+import { answerClarification, cancelRunningTask, cancelTask, createTask, downloadTaskResult, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
 import { Logo } from "./components/brand";
 import { ThemeControls } from "./components/theme-provider";
 type View =
@@ -975,11 +975,11 @@ function NewTask({
           <span>↥</span>
           <div>
             <b>{files.length ? `${files.length} file${files.length === 1 ? "" : "s"} selected` : activityId === "data-analysis" ? "Add a dataset" : activityId === "code-migration" ? "Add the source file to migrate" : activityId === "software-development" ? "Add related source files (optional)" : "Add supporting documents"}</b>
-            <small>{activityId === "data-analysis" ? "CSV or XLSX · maximum 10 MB" : activityId === "code-migration" ? "PY, JS, TS, Java, C#, Go, PHP, Ruby, Kotlin, Swift, or Rust · maximum 10 MB" : activityId === "software-development" ? "Up to 3 source files · maximum 10 MB each" : "PDF, DOCX, TXT, or CSV · maximum 10 MB each"}</small>
+            <small>{activityId === "data-analysis" ? "CSV or XLSX · maximum 10 MB" : activityId === "code-migration" ? "PY, JS, TS, Java, C#, Go, PHP, Ruby, Kotlin, Swift, or Rust · maximum 10 MB" : activityId === "software-development" ? "Up to 3 source files · maximum 10 MB each" : "PDF, DOCX, TXT, CSV, or OCR image · maximum 10 MB each"}</small>
             {files.length > 0 && <small className="selectedFileNames">{files.map((file) => file.name).join(" · ")}</small>}
           </div>
           <em>CHOOSE FILES</em>
-          <input id="task-documents" type="file" accept={activityId === "data-analysis" ? ".csv,.xlsx" : ["code-migration", "software-development"].includes(activityId) ? ".py,.js,.jsx,.ts,.tsx,.java,.cs,.go,.php,.rb,.kt,.swift,.rs" : ".pdf,.docx,.txt,.csv"} multiple={!(["data-analysis", "code-migration"].includes(activityId))} onChange={(event) => {
+          <input id="task-documents" type="file" accept={activityId === "data-analysis" ? ".csv,.xlsx" : ["code-migration", "software-development"].includes(activityId) ? ".py,.js,.jsx,.ts,.tsx,.java,.cs,.go,.php,.rb,.kt,.swift,.rs" : ".pdf,.docx,.txt,.csv,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp"} multiple={!(["data-analysis", "code-migration"].includes(activityId))} onChange={(event) => {
             const selected = Array.from(event.target.files ?? []);
             const limit = activityId === "software-development" ? 3 : 5;
             setFiles((current) => {
@@ -1565,13 +1565,6 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     setBusy(true);
     try { setTask(await prepareTask(taskId)); setError(""); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "Could not prepare this task."); }
-    finally { setBusy(false); }
-  }
-
-  async function execute() {
-    setBusy(true);
-    try { setRun(await executeTask(taskId)); setTask(await getTask(taskId)); setError(""); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not start this task."); }
     finally { setBusy(false); }
   }
 

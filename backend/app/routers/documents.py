@@ -19,13 +19,14 @@ from app.models import Task, TaskDocument, User
 from app.routers.auth import require_current_user
 from app.schemas import TaskDocumentResponse
 from app.services.migration import cross_file_notice, detect_local_imports
-from app.services.ocr import OCRUnavailableError, extract_scanned_pdf
+from app.services.ocr import OCRUnavailableError, extract_image, extract_scanned_pdf
 
 router = APIRouter(prefix="/api/tasks/{task_id}/documents", tags=["documents"])
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(require_current_user)]
 MAX_FILE_BYTES = 10 * 1024 * 1024
-ALLOWED_SUFFIXES = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".cs", ".go", ".php", ".rb", ".kt", ".swift", ".rs"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+ALLOWED_SUFFIXES = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".cs", ".go", ".php", ".rb", ".kt", ".swift", ".rs", *IMAGE_SUFFIXES}
 ALLOWED_ACTIVITIES = {"research-report", "planning-strategy", "data-analysis", "code-migration", "software-development"}
 MAX_DATA_ROWS = 200_000
 
@@ -127,7 +128,7 @@ async def upload_document(task_id: UUID, user: CurrentUser, db: DbSession, file:
     filename = Path(file.filename or "document").name
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
-        raise HTTPException(status_code=415, detail="Upload a PDF, DOCX, TXT, CSV, or XLSX file.")
+        raise HTTPException(status_code=415, detail="Upload a PDF, DOCX, TXT, CSV, XLSX, PNG, JPEG, WebP, TIFF, or BMP file.")
     if task.activity_id == "data-analysis" and suffix not in {".csv", ".xlsx"}:
         raise HTTPException(status_code=415, detail="Data Analysis accepts CSV or XLSX files only.")
     if task.activity_id == "code-migration" and suffix not in {".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".cs", ".go", ".php", ".rb", ".kt", ".swift", ".rs"}:
@@ -151,6 +152,13 @@ async def upload_document(task_id: UUID, user: CurrentUser, db: DbSession, file:
         structured_metadata = parse_dataset(suffix, content) if task.activity_id == "data-analysis" else None
     if suffix == ".pdf" and task.activity_id not in {"data-analysis", "code-migration", "software-development"}:
         text, structured_metadata = extract_pdf_with_fallback(content)
+    elif suffix in IMAGE_SUFFIXES:
+        try:
+            text, structured_metadata = extract_image(content)
+        except OCRUnavailableError as error:
+            raise HTTPException(status_code=422, detail=f"The image could not be read with OCR. {error} Install Tesseract OCR and retry.") from error
+        if not text:
+            raise HTTPException(status_code=422, detail="OCR ran but found no readable text in the image.")
     else:
         text = json.dumps(structured_metadata, ensure_ascii=False) if structured_metadata else extract_text(suffix, content).strip()
     if task.activity_id in {"code-migration", "software-development"}:

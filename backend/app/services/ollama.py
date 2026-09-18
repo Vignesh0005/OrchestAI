@@ -1,3 +1,4 @@
+import asyncio
 import json
 from time import perf_counter
 
@@ -24,6 +25,29 @@ class OllamaService:
         local_proxy = self.config.ollama_base_url.startswith(("http://127.0.0.1", "http://localhost"))
         if local_proxy and not model.endswith("-cloud"):
             raise ValueError(f"Cloud-only mode refuses non-cloud model: {model}")
+
+    async def _post_with_retry(self, client: httpx.AsyncClient, path: str, payload: dict[str, object]) -> httpx.Response:
+        """Retry only transient gateway, quota, connection, and timeout failures."""
+        retryable_statuses = {429, 502, 503, 504}
+        for attempt in range(3):
+            try:
+                response = await client.post(path, json=payload)
+                response.raise_for_status()
+                return response
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code not in retryable_statuses or attempt == 2:
+                    raise
+                retry_after = error.response.headers.get("Retry-After")
+                try:
+                    delay = min(max(float(retry_after or 0), 0.5), 5.0)
+                except ValueError:
+                    delay = 0.5 * (2 ** attempt)
+            except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout):
+                if attempt == 2:
+                    raise
+                delay = 0.5 * (2 ** attempt)
+            await asyncio.sleep(delay)
+        raise RuntimeError("Transient request retry loop exited unexpectedly.")
 
     async def health(self) -> OllamaHealth:
         started = perf_counter()
@@ -148,8 +172,7 @@ class OllamaService:
             timeout=max(self.config.ollama_timeout_seconds, 600),
             headers=self._headers(),
         ) as client:
-            response = await client.post("/api/generate", json=payload)
-            response.raise_for_status()
+            response = await self._post_with_retry(client, "/api/generate", payload)
         return response.json().get("response", "").strip()
 
     async def generate_json(self, prompt: str, *, system: str | None = None, model: str | None = None, max_tokens: int = 300, response_schema: dict | None = None) -> dict:

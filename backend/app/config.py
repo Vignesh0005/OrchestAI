@@ -29,6 +29,7 @@ class Settings:
     behavior_comparison_model: str = os.getenv("BEHAVIOR_COMPARISON_MODEL", "gpt-oss:120b-cloud")
     report_model_migration: str = os.getenv("REPORT_MODEL_MIGRATION", "gpt-oss:20b-cloud")
     sandbox_image: str = os.getenv("SANDBOX_IMAGE", "orchestai-python-sandbox:latest")
+    compiler_sandbox_image: str = os.getenv("COMPILER_SANDBOX_IMAGE", "orchestai-compiler-sandbox:latest")
     search_provider: str = os.getenv("SEARCH_PROVIDER", "disabled").lower()
     exa_api_key: str = os.getenv("EXA_API_KEY", "")
     search_max_results: int = int(os.getenv("SEARCH_MAX_RESULTS", "5"))
