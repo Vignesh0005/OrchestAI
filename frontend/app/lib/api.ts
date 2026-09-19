@@ -247,3 +247,27 @@ export async function cancelTask(taskId: string): Promise<QueuedTask> {
   if (!response.ok) throw new Error(await apiError(response));
   return response.json() as Promise<QueuedTask>;
 }
+
+export interface WorkflowNode { id:string;type:"start"|"agent"|"approval"|"end";agent_id:string|null;label:string;config:Record<string,unknown> }
+export interface WorkflowEdge { source:string;target:string }
+export interface WorkflowDefinition { id:string;user_id:string;name:string;description:string;nodes:WorkflowNode[];edges:WorkflowEdge[];status:"draft"|"published";version:number;created_at:string;updated_at:string }
+export type WorkflowPayload = Pick<WorkflowDefinition,"name"|"description"|"nodes"|"edges"|"status">;
+export async function listWorkflows():Promise<WorkflowDefinition[]>{
+  const response=await fetch(`${API_BASE_URL}/api/workflows`,{credentials:"include",headers:{Accept:"application/json"}});
+  if(!response.ok)throw new Error(await apiError(response));
+  return response.json() as Promise<WorkflowDefinition[]>;
+}
+export async function createWorkflow(payload:WorkflowPayload):Promise<WorkflowDefinition>{
+  const response=await fetch(`${API_BASE_URL}/api/workflows`,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(payload)});
+  if(!response.ok)throw new Error(await apiError(response));
+  return response.json() as Promise<WorkflowDefinition>;
+}
+export async function updateWorkflow(workflowId:string,payload:WorkflowPayload):Promise<WorkflowDefinition>{
+  const response=await fetch(`${API_BASE_URL}/api/workflows/${workflowId}`,{method:"PUT",credentials:"include",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(payload)});
+  if(!response.ok)throw new Error(await apiError(response));
+  return response.json() as Promise<WorkflowDefinition>;
+}
+export async function deleteWorkflow(workflowId:string):Promise<void>{
+  const response=await fetch(`${API_BASE_URL}/api/workflows/${workflowId}`,{method:"DELETE",credentials:"include"});
+  if(!response.ok)throw new Error(await apiError(response));
+}

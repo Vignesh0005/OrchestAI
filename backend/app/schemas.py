@@ -171,6 +171,41 @@ class TaskResponse(BaseModel):
     updated_at: datetime
 
 
+class WorkflowNode(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    type: Literal["start", "agent", "approval", "end"]
+    agent_id: str | None = Field(default=None, max_length=60)
+    label: str = Field(min_length=1, max_length=120)
+    config: dict = Field(default_factory=dict)
+
+
+class WorkflowEdge(BaseModel):
+    source: str = Field(min_length=1, max_length=80)
+    target: str = Field(min_length=1, max_length=80)
+
+
+class WorkflowDefinitionUpsert(BaseModel):
+    name: str = Field(min_length=3, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    nodes: list[WorkflowNode] = Field(min_length=2, max_length=30)
+    edges: list[WorkflowEdge] = Field(min_length=1, max_length=60)
+    status: Literal["draft", "published"] = "draft"
+
+
+class WorkflowDefinitionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    user_id: UUID
+    name: str
+    description: str
+    nodes: list[dict]
+    edges: list[dict]
+    status: str
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
 class ClarificationCreate(BaseModel):
     question: str = Field(min_length=3, max_length=2000)
 

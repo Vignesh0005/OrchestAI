@@ -21,6 +21,7 @@ The browser never connects directly to Ollama, Exa, PostgreSQL, or Docker.
 - Software Design & Code Advisory: produces proposed code, tests, review findings, documentation, static cross-file mapping, and optional compiler validation.
 - Code Migration Assistant: advises on migrating one uploaded source file while preserving behavior.
 - Data Analysis & Insights: executes generated Python against uploaded CSV/XLSX data in a networkless Docker sandbox and produces real charts.
+- Workflow Builder: creates, validates, versions, and publishes reusable sequential agent workflows from the sidebar.
 
 ## Prerequisites
 
@@ -112,3 +113,5 @@ npm test
 - `PROJECT_CONTEXT.md` — product decisions and implementation history
 - `POST_OLLAMA_SETUP_ACTIVITIES.md` — runtime integration notes
 - `ADVANCEMENT_STAGE_2.md` — deferred node-agent and multi-machine design
+- `WORKFLOW_BUILDER_REQUIREMENTS.md` — Workflow Builder product requirements and MVP boundaries
+- `WORKFLOW_BUILDER_DESIGN.md` — persistence, API, graph-validation, and frontend design

@@ -2,7 +2,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerClarification, cancelRunningTask, cancelTask, createTask, downloadTaskResult, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun } from "./lib/api";
+import { answerClarification, cancelRunningTask, cancelTask, createTask, createWorkflow, deleteWorkflow, downloadTaskResult, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, listWorkflows, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, updateWorkflow, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun, type WorkflowDefinition, type WorkflowNode } from "./lib/api";
 import { Logo } from "./components/brand";
 import { ThemeControls } from "./components/theme-provider";
 type View =
@@ -14,11 +14,12 @@ type View =
   | "workflow"
   | "result"
   | "agents"
+  | "builder"
   | "nodes"
   | "history"
   | "profile"
   | "task";
-const persistentViews = ["dashboard", "new", "agents", "nodes", "history", "task"] as const;
+const persistentViews = ["dashboard", "new", "agents", "builder", "nodes", "history", "task"] as const;
 type PersistentView = (typeof persistentViews)[number];
 function viewFromHash(hash: string): PersistentView {
   const candidate = hash.startsWith("#app/") ? hash.slice(5) : "";
@@ -618,6 +619,7 @@ export default function Home() {
       "Your agents assembled a validated final response.",
     ],
     agents: ["Agents & Activities", "Choose an outcome and explore the specialist team OrchestAI coordinates."],
+    builder: ["Workflow Builder", "Create and save a validated sequence of specialist agents."],
     nodes: ["Ollama system", "Connection details for the computer configured to run your models."],
     history: [
       "Task history",
@@ -652,6 +654,7 @@ export default function Home() {
             ["new", "＋", "New Task"],
             ["history", "▤", "Task History"],
             ["agents", "◇", "Agents & Activities"],
+            ["builder", "⌁", "Workflow Builder"],
           ].map((x) => (
             <button
               key={x[0]}
@@ -760,6 +763,7 @@ export default function Home() {
             }}
           />
         )}
+        {view === "builder" && <WorkflowBuilder agents={agents} />}
         {view === "nodes" && (
           <OllamaSystem systemStatus={systemStatus} backendReachable={backendReachable} />
         )}
@@ -775,6 +779,80 @@ export default function Home() {
       </section>
     </main>
   );
+}
+function WorkflowBuilder({ agents }: { agents: Agent[] }) {
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]),
+    [activeId, setActiveId] = useState(""),
+    [name, setName] = useState("My agent workflow"),
+    [description, setDescription] = useState(""),
+    [status, setStatus] = useState<"draft" | "published">("draft"),
+    [nodes, setNodes] = useState<WorkflowNode[]>([]),
+    [selection, setSelection] = useState(agents[0]?.id ?? "clarification"),
+    [busy, setBusy] = useState(false),
+    [message, setMessage] = useState("");
+
+  async function refresh() {
+    try { setWorkflows(await listWorkflows()); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Could not load workflows."); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { if (!agents.some((agent) => agent.id === selection) && selection !== "approval") setSelection(agents[0]?.id ?? "clarification"); }, [agents, selection]);
+
+  function reset() {
+    setActiveId(""); setName("My agent workflow"); setDescription(""); setStatus("draft"); setNodes([]); setMessage("");
+  }
+  function edit(workflow: WorkflowDefinition) {
+    setActiveId(workflow.id); setName(workflow.name); setDescription(workflow.description); setStatus(workflow.status);
+    setNodes(workflow.nodes.filter((node) => node.type === "agent" || node.type === "approval")); setMessage("");
+  }
+  function addNode() {
+    const agent = agents.find((item) => item.id === selection);
+    const approval = selection === "approval";
+    setNodes((current) => [...current, {
+      id: `${approval ? "approval" : selection}-${crypto.randomUUID().slice(0, 8)}`,
+      type: approval ? "approval" : "agent", agent_id: approval ? null : selection,
+      label: approval ? "User approval" : agent?.name ?? selection,
+      config: { instructions: "" },
+    }]);
+  }
+  function move(index: number, direction: -1 | 1) {
+    setNodes((current) => { const target = index + direction; if (target < 0 || target >= current.length) return current; const copy = [...current]; [copy[index], copy[target]] = [copy[target], copy[index]]; return copy; });
+  }
+  async function save() {
+    setBusy(true); setMessage("");
+    try {
+      const allNodes: WorkflowNode[] = [
+        { id: "start", type: "start", agent_id: null, label: "Start", config: {} },
+        ...nodes,
+        { id: "end", type: "end", agent_id: null, label: "End", config: {} },
+      ];
+      const payload = { name, description, status, nodes: allNodes, edges: allNodes.slice(0, -1).map((node, index) => ({ source: node.id, target: allNodes[index + 1].id })) };
+      const saved = activeId ? await updateWorkflow(activeId, payload) : await createWorkflow(payload);
+      setActiveId(saved.id); setMessage(`${saved.status === "published" ? "Published" : "Saved"} version ${saved.version}.`); await refresh();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save workflow."); }
+    finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!activeId) return;
+    setBusy(true);
+    try { await deleteWorkflow(activeId); reset(); await refresh(); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete workflow."); }
+    finally { setBusy(false); }
+  }
+  return <div className="workflowBuilderPage">
+    <aside className="workflowLibrary"><header><b>Saved workflows</b><button onClick={reset}>+ New</button></header>{workflows.length ? workflows.map((workflow) => <button key={workflow.id} className={activeId === workflow.id ? "active" : ""} onClick={() => edit(workflow)}><b>{workflow.name}</b><small>{workflow.status} · v{workflow.version} · {workflow.nodes.length} nodes</small></button>) : <p>No saved workflows yet.</p>}</aside>
+    <section className="workflowEditor">
+      <div className="workflowMeta"><label>Name<input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></label><label>Status<select value={status} onChange={(event) => setStatus(event.target.value as "draft" | "published")}><option value="draft">Draft</option><option value="published">Published</option></select></label><label className="workflowDescription">Description<textarea value={description} maxLength={2000} onChange={(event) => setDescription(event.target.value)} placeholder="What should this workflow accomplish?" /></label></div>
+      <div className="workflowAdd"><select value={selection} onChange={(event) => setSelection(event.target.value)}>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}<option value="approval">User approval checkpoint</option></select><button onClick={addNode}>Add node</button></div>
+      <div className="workflowGraph">
+        <article className="workflowFixedNode"><i>▶</i><div><b>Start</b><small>Receives task input</small></div></article>
+        {nodes.map((node, index) => <div className="workflowNodeWrap" key={node.id}><span>↓</span><article className={`workflowAgentNode ${node.type}`}><i>{node.type === "approval" ? "✓" : agents.find((agent) => agent.id === node.agent_id)?.icon ?? "A"}</i><div><b>{node.label}</b><small>{node.type === "approval" ? "Pauses until the user approves" : node.agent_id}</small><textarea value={String(node.config.instructions ?? "")} onChange={(event) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, config: { ...item.config, instructions: event.target.value } } : item))} placeholder="Optional instructions for this node" /></div><nav><button disabled={index === 0} onClick={() => move(index, -1)}>↑</button><button disabled={index === nodes.length - 1} onClick={() => move(index, 1)}>↓</button><button onClick={() => setNodes((current) => current.filter((item) => item.id !== node.id))}>×</button></nav></article></div>)}
+        <span className="workflowArrow">↓</span><article className="workflowFixedNode end"><i>■</i><div><b>End</b><small>Produces the workflow result</small></div></article>
+      </div>
+      {message && <p className="workflowMessage">{message}</p>}
+      <footer className="workflowBuilderActions"><span>Sequential MVP · graph validation is enforced by the backend.</span>{activeId && <button className="dangerButton" disabled={busy} onClick={() => void remove()}>Delete</button>}<button className="primary" disabled={busy || nodes.length === 0 || name.trim().length < 3} onClick={() => void save()}>{busy ? "Saving…" : activeId ? "Save new version" : "Save workflow"}</button></footer>
+    </section>
+  </div>;
 }
 function ProfilePage({ user, signout }: { user: AuthUser; signout: () => Promise<void> }) {
   const initials = user.full_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();

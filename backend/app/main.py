@@ -21,6 +21,7 @@ from app.routers.auth import router as auth_router
 from app.routers.tasks import router as tasks_router
 from app.routers.workflow import router as workflow_router
 from app.routers.documents import router as documents_router
+from app.routers.workflow_definitions import router as workflow_definitions_router
 from app.services.queue_worker import automatic_queue_worker
 
 
@@ -54,6 +55,7 @@ app.include_router(auth_router)
 app.include_router(tasks_router)
 app.include_router(workflow_router)
 app.include_router(documents_router)
+app.include_router(workflow_definitions_router)
 
 ACTIVITIES = [
     ActivityDefinition(
