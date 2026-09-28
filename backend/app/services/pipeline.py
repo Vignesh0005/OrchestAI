@@ -30,6 +30,7 @@ AGENTS = {
     "planning": AgentDefinition("planning", "sequential_agent", "Planning Agent", "P", "Structures requirements and implementation plans.", ("Planning", "Architecture")),
     "design": AgentDefinition("design", "sequential_agent", "Design Agent", "D", "Defines components, architecture, interfaces, files, and trade-offs before coding.", ("Architecture", "Trade-offs")),
     "coding": AgentDefinition("coding", "sequential_agent", "Coding Agent", "C", "Creates, explains, and reviews software code.", ("Development", "Code Review")),
+    "implementation-compliance": AgentDefinition("implementation-compliance", "quality_gate", "Implementation Compliance", "✓", "Rejects placeholder code and verifies that generated files implement the requested behavior.", ("Requirement coverage", "Placeholder detection", "Lifecycle safety")),
     "testing": AgentDefinition("testing", "quality_gate", "Testing Agent", "T", "Builds and runs tests in an isolated execution environment and returns evidence.", ("Testing", "Execution")),
     "code-review": AgentDefinition("code-review", "sequential_agent", "Code Review Agent", "R", "Reviews security, maintainability, conventions, and untested edge cases.", ("Security Review", "Maintainability")),
     "dependency-assumptions": AgentDefinition("dependency-assumptions", "sequential_agent", "Dependency Assumptions Agent", "D", "Lists every external dependency and the unverified behavior assumed by generated code.", ("Dependencies", "Assumption tracing")),
@@ -55,8 +56,8 @@ ACTIVITY_PIPELINES = {
         "verification", "report",
     ),
     "software-development": (
-        "cross-file-consistency", "clarification", "design", "coding", "dependency-assumptions", "edge-case-enumeration",
-        "testing", "code-review", "documentation-generator", "report",
+        "cross-file-consistency", "clarification", "design", "coding", "implementation-compliance", "dependency-assumptions", "edge-case-enumeration",
+        "testing", "code-review", "documentation-generator", "evaluation", "report",
     ),
     "planning-strategy": (
         "clarification", "research", "analysis", "option-generation", "risk-constraint",

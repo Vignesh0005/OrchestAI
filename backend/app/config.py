@@ -30,6 +30,8 @@ class Settings:
     report_model_migration: str = os.getenv("REPORT_MODEL_MIGRATION", "gpt-oss:20b-cloud")
     sandbox_image: str = os.getenv("SANDBOX_IMAGE", "orchestai-python-sandbox:latest")
     compiler_sandbox_image: str = os.getenv("COMPILER_SANDBOX_IMAGE", "orchestai-compiler-sandbox:latest")
+    software_test_file_timeout_seconds: int = int(os.getenv("SOFTWARE_TEST_FILE_TIMEOUT_SECONDS", "120"))
+    software_test_suite_timeout_seconds: int = int(os.getenv("SOFTWARE_TEST_SUITE_TIMEOUT_SECONDS", "600"))
     search_provider: str = os.getenv("SEARCH_PROVIDER", "disabled").lower()
     exa_api_key: str = os.getenv("EXA_API_KEY", "")
     search_max_results: int = int(os.getenv("SEARCH_MAX_RESULTS", "5"))

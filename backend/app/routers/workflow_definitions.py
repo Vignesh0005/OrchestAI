@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -35,8 +35,13 @@ def _validate(payload: WorkflowDefinitionUpsert) -> tuple[list[dict], list[dict]
 
 
 @router.get("", response_model=list[WorkflowDefinitionResponse])
-def list_workflows(user: CurrentUser, db: DbSession):
-    return list(db.scalars(select(WorkflowDefinition).where(WorkflowDefinition.user_id == user.id).order_by(WorkflowDefinition.updated_at.desc())))
+def list_workflows(user: CurrentUser, db: DbSession, workflow_status: str | None = Query(default=None, alias="status")):
+    query = select(WorkflowDefinition).where(WorkflowDefinition.user_id == user.id)
+    if workflow_status is not None:
+        if workflow_status not in {"draft", "published"}:
+            raise HTTPException(status_code=422, detail="Invalid workflow status filter.")
+        query = query.where(WorkflowDefinition.status == workflow_status)
+    return list(db.scalars(query.order_by(WorkflowDefinition.updated_at.desc())))
 
 
 @router.post("", response_model=WorkflowDefinitionResponse, status_code=status.HTTP_201_CREATED)

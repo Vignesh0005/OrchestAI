@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
 import asyncio
+from io import BytesIO
 import json
+from pathlib import PurePosixPath
 from typing import Annotated
 from uuid import UUID
+import zipfile
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import Response
@@ -11,17 +14,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db
-from app.models import AgentStepRun, ClarificationQuestion, ExecutionEvent, ExecutionPlan, Task, TaskResult, TaskRun, User
+from app.models import AgentStepRun, ClarificationQuestion, ExecutionEvent, ExecutionPlan, GeneratedFileArtifact, Task, TaskResult, TaskRun, User
 from app.routers.auth import require_current_user
 from app.schemas import (
     ClarificationAnswer, ClarificationCreate, ClarificationResponse,
     ExecutionEventResponse, ExecutionPlanApproval, ExecutionPlanResponse, ExecutionPlanUpsert,
-    TaskResponse, TaskResultResponse, TaskRunResponse,
+    GeneratedFileArtifactResponse, TaskResponse, TaskResultResponse, TaskRunResponse,
 )
 from app.services.execution import prepare_task
 from app.services.queue_worker import run_guarded
 from app.services.pipeline import AGENTS
 from app.services.result_exports import build_docx, build_pdf, deduplicate_claims, presentation_markdown
+from app.services.software_workspace import safe_relative_path
 
 router = APIRouter(prefix="/api/tasks/{task_id}", tags=["workflow"])
 DbSession = Annotated[Session, Depends(get_db)]
@@ -58,6 +62,34 @@ def answer_clarification(task_id: UUID, question_id: UUID, request: Clarificatio
     question = db.scalar(select(ClarificationQuestion).where(ClarificationQuestion.id == question_id, ClarificationQuestion.task_id == task.id))
     if question is None:
         raise HTTPException(status_code=404, detail="Clarification question not found.")
+    if question.kind == "user_approval":
+        if request.decision not in {"approve", "reject"}:
+            raise HTTPException(status_code=422, detail="Checkpoint answers require an approve or reject decision.")
+        question.answer = request.answer.strip()
+        question.decision = request.decision
+        question.answered_at = datetime.now(timezone.utc)
+        run = db.get(TaskRun, question.run_id) if question.run_id else None
+        if request.decision == "approve":
+            task.status = "queued"
+            if run:
+                db.add(ExecutionEvent(run_id=run.id, event_type="checkpoint_approved", payload={"node_id": question.node_id, "position": question.step_position, "guidance": question.answer}))
+        else:
+            task.status = "stopped"
+            if run:
+                run.status = "stopped"
+                run.completed_at = datetime.now(timezone.utc)
+                steps = list(db.scalars(select(AgentStepRun).where(AgentStepRun.run_id == run.id, AgentStepRun.status == "completed").order_by(AgentStepRun.position)))
+                content = "# Partial custom workflow results\n\n**Stopped at user checkpoint.**\n\n" + "\n\n".join(f"## {step.agent_id}\n\n{(step.output or {}).get('content', '')}" for step in steps)
+                result = db.scalar(select(TaskResult).where(TaskResult.task_id == task.id))
+                payload = {"kind": "partial_custom_workflow", "stopped_at": question.node_id, "steps": [step.output for step in steps]}
+                if result:
+                    result.content, result.structured_output = content, payload
+                else:
+                    db.add(TaskResult(task_id=task.id, content=content, structured_output=payload))
+                db.add(ExecutionEvent(run_id=run.id, event_type="checkpoint_rejected", payload={"node_id": question.node_id, "position": question.step_position, "guidance": question.answer}))
+        db.commit()
+        db.refresh(question)
+        return question
     question.answer = request.answer.strip()
     question.answered_at = datetime.now(timezone.utc)
     unanswered = db.scalar(select(ClarificationQuestion.id).where(ClarificationQuestion.task_id == task.id, ClarificationQuestion.answer.is_(None), ClarificationQuestion.id != question.id))
@@ -81,6 +113,8 @@ def get_plan(task_id: UUID, user: CurrentUser, db: DbSession):
 @router.put("/plan", response_model=ExecutionPlanResponse)
 def upsert_plan(task_id: UUID, request: ExecutionPlanUpsert, user: CurrentUser, db: DbSession):
     task = owned_task(task_id, user, db)
+    if task.activity_id == "custom-workflow":
+        raise HTTPException(status_code=409, detail="Compiled custom workflow plans are immutable; create a new workflow version instead.")
     steps = [step.model_dump() for step in request.steps]
     invalid = [step["agent_id"] for step in steps if step["agent_id"] not in AGENTS]
     if invalid:
@@ -105,6 +139,8 @@ def approve_plan(task_id: UUID, request: ExecutionPlanApproval, user: CurrentUse
     plan = db.scalar(select(ExecutionPlan).where(ExecutionPlan.task_id == task.id))
     if plan is None:
         raise HTTPException(status_code=404, detail="Execution plan not found.")
+    if request.edited_steps is not None and task.activity_id == "custom-workflow":
+        raise HTTPException(status_code=409, detail="Compiled custom workflow plans are immutable.")
     if request.edited_steps is not None:
         steps = [step.model_dump() for step in request.edited_steps]
         if any(step["agent_id"] not in AGENTS for step in steps):
@@ -133,13 +169,15 @@ def prepare(task_id: UUID, background_tasks: BackgroundTasks, user: CurrentUser,
 @router.post("/execute", response_model=TaskRunResponse, status_code=status.HTTP_202_ACCEPTED)
 def execute(task_id: UUID, background_tasks: BackgroundTasks, user: CurrentUser, db: DbSession):
     task = owned_task(task_id, user, db)
+    if task.activity_id == "custom-workflow":
+        raise HTTPException(status_code=409, detail="Custom workflows execute through the global priority queue.")
     plan = db.scalar(select(ExecutionPlan).where(ExecutionPlan.task_id == task.id))
     if plan is None or plan.status != "approved":
         raise HTTPException(status_code=409, detail="Approve the execution plan before running this task.")
     active = db.scalar(select(TaskRun).where(TaskRun.task_id == task.id, TaskRun.status.in_(["pending", "running"])))
     if active is not None:
         return _run_response(active, db)
-    run = TaskRun(task_id=task.id, status="pending")
+    run = TaskRun(task_id=task.id, status="pending", workflow_snapshot=task.workflow_snapshot)
     task.status = "running"
     db.add(run)
     db.commit()
@@ -160,7 +198,7 @@ def retry_failed_step(task_id: UUID, background_tasks: BackgroundTasks, user: Cu
     active = db.scalar(select(TaskRun).where(TaskRun.task_id == task.id, TaskRun.status.in_(["pending", "running"])))
     if active is not None:
         return _run_response(active, db)
-    run = TaskRun(task_id=task.id, status="pending", current_step=max(failed_step.position - 1, 0))
+    run = TaskRun(task_id=task.id, status="pending", current_step=max(failed_step.position - 1, 0), workflow_snapshot=task.workflow_snapshot)
     task.status = "running"
     db.add(run)
     db.commit()
@@ -219,7 +257,7 @@ async def event_stream(task_id: UUID, user: CurrentUser, db: DbSession):
                         last_event_id = event.id
                         payload = {"id": str(event.id), "type": event.event_type, "payload": event.payload, "run_status": run.status}
                         yield f"id: {event.id}\nevent: workflow\ndata: {json.dumps(payload)}\n\n"
-                    if run.status in {"completed", "failed", "cancelled"}:
+                    if run.status in {"completed", "failed", "cancelled", "waiting_for_input", "stopped"}:
                         yield f"event: terminal\ndata: {json.dumps({'run_status': run.status})}\n\n"
                         return
             await asyncio.sleep(0.8)
@@ -253,13 +291,90 @@ def result(task_id: UUID, user: CurrentUser, db: DbSession):
     return response
 
 
+@router.get("/artifacts", response_model=list[GeneratedFileArtifactResponse])
+def generated_artifacts(task_id: UUID, user: CurrentUser, db: DbSession):
+    task = owned_task(task_id, user, db)
+    return list(db.scalars(
+        select(GeneratedFileArtifact)
+        .where(GeneratedFileArtifact.task_id == task.id)
+        .order_by(GeneratedFileArtifact.created_at, GeneratedFileArtifact.path)
+    ))
+
+
+@router.get("/artifacts/{artifact_id}/download")
+def download_generated_artifact(task_id: UUID, artifact_id: UUID, user: CurrentUser, db: DbSession):
+    task = owned_task(task_id, user, db)
+    artifact = db.scalar(select(GeneratedFileArtifact).where(
+        GeneratedFileArtifact.id == artifact_id,
+        GeneratedFileArtifact.task_id == task.id,
+    ))
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Generated artifact not found.")
+    filename = artifact.path.replace("\\", "/").rsplit("/", 1)[-1]
+    return Response(
+        content=artifact.content.encode("utf-8"), media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/artifacts.zip")
+def download_generated_artifacts_zip(task_id: UUID, user: CurrentUser, db: DbSession):
+    task = owned_task(task_id, user, db)
+    newest = db.scalar(
+        select(GeneratedFileArtifact)
+        .where(GeneratedFileArtifact.task_id == task.id)
+        .order_by(GeneratedFileArtifact.created_at.desc(), GeneratedFileArtifact.id.desc())
+    )
+    if newest is None:
+        raise HTTPException(status_code=404, detail="No generated artifacts are available for this task.")
+    artifacts = list(db.scalars(
+        select(GeneratedFileArtifact)
+        .where(GeneratedFileArtifact.task_id == task.id, GeneratedFileArtifact.run_id == newest.run_id)
+        .order_by(GeneratedFileArtifact.created_at.desc(), GeneratedFileArtifact.id.desc())
+    ))
+    latest: dict[tuple[str, str], GeneratedFileArtifact] = {}
+    for artifact in artifacts:
+        path = safe_relative_path(artifact.path)
+        key = (artifact.artifact_type, path)
+        selected = latest.get(key)
+        if selected is None or artifact.generation_attempt > selected.generation_attempt:
+            latest[key] = artifact
+
+    archive = BytesIO()
+    used_paths: set[str] = set()
+    manifest_files: list[dict] = []
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for (artifact_type, path), artifact in sorted(latest.items(), key=lambda item: (item[0][0], item[0][1])):
+            archive_path = path
+            if archive_path in used_paths:
+                archive_path = str(PurePosixPath("tests" if artifact_type == "test" else artifact_type) / path)
+            used_paths.add(archive_path)
+            bundle.writestr(archive_path, artifact.content.encode("utf-8"))
+            manifest_files.append({
+                "path": archive_path, "artifact_type": artifact_type,
+                "language": artifact.language, "sha256": artifact.sha256,
+                "parse_status": artifact.parse_status,
+                "execution_status": artifact.execution_status,
+                "generation_attempt": artifact.generation_attempt,
+            })
+        bundle.writestr(".orchestai/manifest.json", json.dumps({
+            "task_id": str(task.id), "run_id": str(newest.run_id),
+            "files": manifest_files,
+        }, indent=2).encode("utf-8"))
+    filename = f"orchestai-code-{str(task.id)[:8]}.zip"
+    return Response(
+        content=archive.getvalue(), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 def _export_result(task_id: UUID, user: User, db: Session, format_name: str) -> Response:
     task = owned_task(task_id, user, db)
     task_result = db.scalar(select(TaskResult).where(TaskResult.task_id == task.id))
     if task_result is None:
         raise HTTPException(status_code=404, detail="Task result not found.")
     builder = build_pdf if format_name == "pdf" else build_docx
-    filename, content = builder(task.title, task_result.content, task_result.structured_output)
+    filename, content = builder(task.prompt, task_result.content, task_result.structured_output)
     media_type = "application/pdf" if format_name == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 

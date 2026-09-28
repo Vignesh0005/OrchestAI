@@ -129,7 +129,8 @@ class AuthResponse(BaseModel):
 
 class TaskCreateRequest(BaseModel):
     prompt: str = Field(min_length=20, max_length=10_000)
-    activity_id: Literal["research-report", "software-development", "planning-strategy", "data-analysis", "code-migration"]
+    activity_id: Literal["research-report", "software-development", "planning-strategy", "data-analysis", "code-migration", "custom-workflow"]
+    workflow_id: UUID | None = None
     priority: Literal["low", "medium", "high"] = "medium"
     agent_selection: Literal["automatic", "manual"] = "automatic"
     selected_agents: list[str] | None = None
@@ -165,6 +166,9 @@ class TaskResponse(BaseModel):
     priority: str
     agent_selection: str
     selected_agents: list[str] | None
+    workflow_definition_id: UUID | None = None
+    workflow_version: int | None = None
+    workflow_warnings: list[dict] | None = None
     status: str
     queue_position: int | None = None
     created_at: datetime
@@ -212,6 +216,7 @@ class ClarificationCreate(BaseModel):
 
 class ClarificationAnswer(BaseModel):
     answer: str = Field(min_length=1, max_length=10_000)
+    decision: Literal["approve", "reject"] | None = None
 
 
 class ClarificationResponse(BaseModel):
@@ -220,6 +225,11 @@ class ClarificationResponse(BaseModel):
     task_id: UUID
     question: str
     answer: str | None
+    kind: str = "clarification"
+    run_id: UUID | None = None
+    step_position: int | None = None
+    node_id: str | None = None
+    decision: str | None = None
     created_at: datetime
     answered_at: datetime | None
 
@@ -228,6 +238,9 @@ class PlanStep(BaseModel):
     agent_id: str
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
+    node_id: str | None = None
+    node_type: Literal["agent", "approval"] = "agent"
+    instructions: str = Field(default="", max_length=10_000)
 
 
 class ExecutionPlanUpsert(BaseModel):
@@ -272,6 +285,7 @@ class TaskRunResponse(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     error: str | None
+    workflow_snapshot: dict | None = None
     created_at: datetime
     steps: list[AgentStepRunResponse] = Field(default_factory=list)
 
@@ -304,6 +318,22 @@ class TaskDocumentResponse(BaseModel):
     size_bytes: int
     sha256: str
     structured_metadata: dict | None = None
+    created_at: datetime
+
+
+class GeneratedFileArtifactResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    task_id: UUID
+    run_id: UUID
+    path: str
+    artifact_type: str
+    language: str
+    sha256: str
+    generation_attempt: int
+    parse_status: str
+    execution_status: str
+    test_summary: dict
     created_at: datetime
 
 

@@ -1,7 +1,8 @@
 from fastapi.testclient import TestClient
 
-from app.database import Base, engine
+from app.database import Base, SessionLocal, engine
 from app.main import app
+from app.models import ExecutionPlan, User, WorkflowDefinition
 from app.services.workflow_builder import WorkflowValidationError, validate_workflow
 
 
@@ -67,6 +68,14 @@ def test_invalid_agent_and_cycle_are_rejected() -> None:
     assert response.status_code == 422
 
 
+def test_system_orchestrator_cannot_be_added_as_a_workflow_node() -> None:
+    invalid = payload()
+    invalid["nodes"][1]["agent_id"] = "orchestrator"
+    response = client.post("/api/workflows", json=invalid)
+    assert response.status_code == 422
+    assert "managed automatically" in response.json()["detail"]
+
+
 def test_disconnected_graph_is_rejected() -> None:
     invalid = payload()
     invalid["edges"] = [{"source": "start", "target": "research-1"}, {"source": "report-1", "target": "end"}]
@@ -76,3 +85,40 @@ def test_disconnected_graph_is_rejected() -> None:
         assert "reachable" in str(error) or "lead to End" in str(error)
     else:
         raise AssertionError("Disconnected workflows must be rejected.")
+
+
+def test_published_workflow_submission_is_compiled_and_snapshotted() -> None:
+    created = client.post("/api/workflows", json=payload("published"))
+    assert created.status_code == 201
+    workflow = created.json()
+    task_response = client.post("/api/tasks", json={
+        "prompt": "Research this product decision and produce a concise evidence report.",
+        "activity_id": "custom-workflow", "workflow_id": workflow["id"],
+        "priority": "high", "agent_selection": "automatic",
+    })
+    assert task_response.status_code == 201
+    task = task_response.json()
+    assert task["workflow_version"] == workflow["version"]
+    assert task["workflow_definition_id"] == workflow["id"]
+    plan = client.get(f"/api/tasks/{task['id']}/plan").json()
+    assert plan["status"] == "approved"
+    assert [step["agent_id"] for step in plan["steps"]] == ["research", "user-approval", "report"]
+    assert plan["steps"][0]["instructions"] == "Use primary sources."
+
+
+def test_another_users_workflow_cannot_be_run() -> None:
+    with SessionLocal() as db:
+        foreign = User(full_name="Other", email="other-workflow@example.com", password_hash="unused")
+        db.add(foreign)
+        db.flush()
+        value = payload("published")
+        workflow = WorkflowDefinition(user_id=foreign.id, name=value["name"], description="", nodes=value["nodes"], edges=value["edges"], status="published")
+        db.add(workflow)
+        db.commit()
+        workflow_id = str(workflow.id)
+    response = client.post("/api/tasks", json={
+        "prompt": "Attempt to execute a workflow owned by a different user account.",
+        "activity_id": "custom-workflow", "workflow_id": workflow_id,
+        "priority": "medium", "agent_selection": "automatic",
+    })
+    assert response.status_code == 403

@@ -71,7 +71,7 @@ ACTIVITIES = [
         name="Software Design & Code Advisory",
         marker="02",
         description="Clarify, design, implement, execute tests, review, and document a software change.",
-        default_agents=["cross-file-consistency", "clarification", "design", "coding", "dependency-assumptions", "edge-case-enumeration", "testing", "code-review", "documentation-generator", "report"],
+        default_agents=["cross-file-consistency", "clarification", "design", "coding", "implementation-compliance", "dependency-assumptions", "edge-case-enumeration", "testing", "code-review", "documentation-generator", "evaluation", "report"],
         prompt="Design and implement a software feature, including requirements, architecture, code, review, and documentation.",
     ),
     ActivityDefinition(
@@ -97,6 +97,14 @@ ACTIVITIES = [
         description="Translate one source file while identifying compatibility risks and manual verification points.",
         default_agents=["clarification", "migration-analysis", "code-migration", "behavior-comparison", "report"],
         prompt="Migrate the uploaded source file to the requested language or framework version while preserving its behavior and documenting every manual verification point.",
+    ),
+    ActivityDefinition(
+        id="custom-workflow",
+        name="Custom Workflow",
+        marker="06",
+        description="Run one of your published sequential workflows through the standard OrchestAI execution engine.",
+        default_agents=[],
+        prompt="Choose a published workflow and describe the result you want it to produce.",
     ),
 ]
 

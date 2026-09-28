@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from app.services.pipeline import AGENTS
 
+SYSTEM_WORKFLOW_AGENTS = {"orchestrator"}
+
 
 class WorkflowValidationError(ValueError):
     pass
@@ -19,8 +21,13 @@ def validate_workflow(nodes: list[dict], edges: list[dict]) -> None:
     if not any(node.get("type") == "agent" for node in nodes):
         raise WorkflowValidationError("A workflow requires at least one agent node.")
     for node in nodes:
-        if node.get("type") == "agent" and node.get("agent_id") not in AGENTS:
-            raise WorkflowValidationError(f"Unknown OrchestAI agent: {node.get('agent_id') or 'missing'}.")
+        if node.get("type") != "agent":
+            continue
+        agent_id = node.get("agent_id")
+        if agent_id not in AGENTS:
+            raise WorkflowValidationError(f"Unknown OrchestAI agent: {agent_id or 'missing'}.")
+        if agent_id in SYSTEM_WORKFLOW_AGENTS:
+            raise WorkflowValidationError("The Orchestrator is managed automatically and cannot be added as a workflow node.")
     pairs = [(str(edge.get("source") or ""), str(edge.get("target") or "")) for edge in edges]
     if len(pairs) != len(set(pairs)):
         raise WorkflowValidationError("Duplicate workflow connections are not allowed.")

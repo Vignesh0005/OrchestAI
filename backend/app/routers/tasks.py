@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -7,9 +8,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import ExecutionPlan, Task, User
+from app.models import ExecutionPlan, Task, User, WorkflowDefinition
 from app.routers.auth import require_current_user
 from app.schemas import TaskCreateRequest, TaskResponse
+from app.services.workflow_builder import WorkflowValidationError
+from app.services.workflow_compiler import compile_workflow
 
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -46,6 +49,20 @@ def _response(task: Task, positions: dict[UUID, int]) -> TaskResponse:
 
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(request: TaskCreateRequest, user: CurrentUser, db: DbSession) -> TaskResponse:
+    compiled = None
+    workflow = None
+    if request.activity_id == "custom-workflow":
+        if request.workflow_id is None:
+            raise HTTPException(status_code=422, detail="Select a published workflow.")
+        workflow = db.get(WorkflowDefinition, request.workflow_id)
+        if workflow is None:
+            raise HTTPException(status_code=404, detail="Workflow not found.")
+        if workflow.user_id != user.id:
+            raise HTTPException(status_code=403, detail="You cannot run another user's workflow.")
+        try:
+            compiled = compile_workflow(workflow, expected_version=workflow.version)
+        except WorkflowValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
     if request.agent_selection == "manual" and not request.selected_agents:
         raise HTTPException(status_code=422, detail="Select at least one agent for manual selection.")
     task = Task(
@@ -57,9 +74,16 @@ def create_task(request: TaskCreateRequest, user: CurrentUser, db: DbSession) ->
         agent_selection=request.agent_selection,
         selected_agents=request.selected_agents if request.agent_selection == "manual" else None,
         status="queued",
+        workflow_definition_id=workflow.id if workflow else None,
+        workflow_version=workflow.version if workflow else None,
+        workflow_snapshot=compiled.snapshot if compiled else None,
+        workflow_warnings=compiled.warnings if compiled else None,
     )
     try:
         db.add(task)
+        db.flush()
+        if compiled:
+            db.add(ExecutionPlan(task_id=task.id, steps=compiled.steps, status="approved", approved_at=datetime.now(timezone.utc)))
         db.commit()
         db.refresh(task)
         return _response(task, _queue_positions(db))

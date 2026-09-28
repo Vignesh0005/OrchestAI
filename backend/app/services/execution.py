@@ -21,6 +21,8 @@ from app.models import (
     ClarificationQuestion,
     ExecutionEvent,
     ExecutionPlan,
+    GeneratedFileArtifact,
+    SoftwareFinding,
     Task,
     TaskDocument,
     TaskResult,
@@ -33,6 +35,12 @@ from app.services.sandbox import SandboxResult, run_sandboxed
 from app.services.migration import cross_file_notice, merge_local_dependencies
 from app.services.cross_file import analyze_source_unit
 from app.services.compiler_validation import validate_source_unit
+from app.services.implementation_compliance import apply_verification_coverage, inspect_implementation, inspect_test_integrity
+from app.services.software_workspace import complete_sentence, content_hash, execute_python_tests, safe_relative_path, validate_files
+from app.services.software_findings import (
+    cross_file_entries, dependency_entries, finalize_findings, guarded_views,
+    serialize_findings, upsert_findings,
+)
 from app.services.retrieval import (
     RetrievalService,
     build_claim_search_queries,
@@ -82,6 +90,23 @@ AGENT_RESPONSE_SCHEMA = {
     },
     "required": ["summary", "findings", "assumptions", "citations"],
 }
+CUSTOM_REPORT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "maxLength": 240},
+        "executive_summary": {"type": "string", "maxLength": 1600},
+        "decision_criteria": STRING_ARRAY,
+        "alternatives": {"type": "array", "maxItems": 6, "items": {"type": "object", "properties": {
+            "name": {"type": "string"}, "advantages": STRING_ARRAY, "tradeoffs": STRING_ARRAY,
+        }, "required": ["name", "advantages", "tradeoffs"]}},
+        "recommendation": {"type": "string", "maxLength": 1600},
+        "findings": STRING_ARRAY,
+        "assumptions": STRING_ARRAY,
+        "limitations": STRING_ARRAY,
+        "citations": {"type": "array", "items": {"type": "string", "maxLength": 255}, "maxItems": 10},
+    },
+    "required": ["title", "executive_summary", "decision_criteria", "alternatives", "recommendation", "findings", "assumptions", "limitations", "citations"],
+}
 CLARIFICATION_SCHEMA = {
     "type": "object",
     "properties": {"questions": STRING_ARRAY, "plan_notes": {"type": "string"}},
@@ -129,12 +154,28 @@ MULTI_FILE_CODING_SCHEMA = {
     "type": "object",
     "properties": {
         "summary": {"type": "string"},
-        "files": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object", "properties": {
+        "files": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "properties": {
             "filename": {"type": "string"}, "code": {"type": "string"}, "language": {"type": "string"}, "dependencies": STRING_ARRAY,
         }, "required": ["filename", "code", "language", "dependencies"]}},
         "findings": STRING_ARRAY,
     },
     "required": ["summary", "files", "findings"],
+}
+IMPLEMENTATION_COMPLIANCE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string", "maxLength": 1600},
+        "requirements": {"type": "array", "minItems": 1, "maxItems": 20, "items": {
+            "type": "object", "properties": {
+                "requirement": {"type": "string", "maxLength": 500},
+                "status": {"type": "string", "enum": ["implemented", "missing", "placeholder"]},
+                "evidence": {"type": "string", "maxLength": 1200},
+                "files": {"type": "array", "items": {"type": "string", "maxLength": 255}, "maxItems": 8},
+            }, "required": ["requirement", "status", "evidence", "files"],
+        }},
+        "issues": {"type": "array", "items": {"type": "string", "maxLength": 800}, "maxItems": 20},
+    },
+    "required": ["summary", "requirements", "issues"],
 }
 COMPUTATION_RESPONSE_SCHEMA = {
     "type": "object",
@@ -157,8 +198,11 @@ TESTING_RESPONSE_SCHEMA = {
                 "expected_result": {"type": "string"},
             }, "required": ["name", "scenario", "expected_result"]},
         },
+        "test_files": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {
+            "filename": {"type": "string"}, "code": {"type": "string"}, "language": {"type": "string"},
+        }, "required": ["filename", "code", "language"]}},
     },
-    "required": ["summary", "executed", "test_cases"],
+    "required": ["summary", "executed", "test_cases", "test_files"],
 }
 DEPENDENCY_ASSUMPTIONS_SCHEMA = {
     "type": "object",
@@ -200,7 +244,7 @@ DOCUMENTATION_SCHEMA = {
     "type": "object",
     "properties": {
         "summary": {"type": "string"}, "language": {"type": "string"},
-        "module_summary": {"type": "string"}, "files": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {"filename": {"type": "string"}, "language": {"type": "string"}, "doc_block": {"type": "string"}, "usage_example": {"type": "string"}}, "required": ["filename", "language", "doc_block", "usage_example"]}},
+        "module_summary": {"type": "string"}, "files": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {"filename": {"type": "string"}, "language": {"type": "string"}, "doc_block": {"type": "string"}, "usage_example": {"type": "string"}}, "required": ["filename", "language", "doc_block", "usage_example"]}},
     },
     "required": ["summary", "module_summary", "files"],
 }
@@ -408,6 +452,13 @@ def _event(db, run_id: UUID, event_type: str, **payload) -> None:
     db.add(ExecutionEvent(run_id=run_id, event_type=event_type, payload=payload))
 
 
+def _persist_test_event(run_id: UUID, event_type: str, payload: dict) -> None:
+    """Persist an event emitted by the subprocess thread using its own DB session."""
+    with SessionLocal() as event_db:
+        _event(event_db, run_id, event_type, **payload)
+        event_db.commit()
+
+
 async def prepare_task(task_id: UUID) -> None:
     with SessionLocal() as db:
         task = db.get(Task, task_id)
@@ -518,6 +569,7 @@ Prior agent outputs:\n{context or 'None'}
 
 Your step: {step['title']}
 Responsibility: {step.get('description', '')}
+Node-specific user constraints: {step.get('instructions') or 'None'}
 {testing_rule}
 
 Return only JSON with this exact shape:
@@ -529,6 +581,30 @@ Rules:
 - Put an unavoidable inference in assumptions; otherwise put the missing detail in findings as an open question.
 - citations may contain only exact SOURCE identifiers or filenames shown above. If there are no sources, return an empty list.
 - Keep the entire response compact for the next agent. Do not use Markdown inside JSON."""
+
+
+def _custom_report_markdown(value: dict, source_catalog: dict[str, dict]) -> str:
+    lines = [f"# {value['title']}", "", "## Executive summary", value["executive_summary"]]
+    if value["decision_criteria"]:
+        lines.extend(["", "## Decision criteria", *[f"- {item}" for item in value["decision_criteria"]]])
+    if value["alternatives"]:
+        lines.extend(["", "## Alternatives and trade-offs"])
+        for alternative in value["alternatives"]:
+            lines.extend(["", f"### {alternative['name']}"])
+            lines.extend(f"- Advantage: {item}" for item in alternative["advantages"])
+            lines.extend(f"- Trade-off: {item}" for item in alternative["tradeoffs"])
+    lines.extend(["", "## Recommendation", value["recommendation"]])
+    if value["findings"]:
+        lines.extend(["", "## Key findings", *[f"- {item}" for item in value["findings"]]])
+    if value["assumptions"]:
+        lines.extend(["", "## Assumptions requiring confirmation", *[f"- {item}" for item in value["assumptions"]]])
+    if value["limitations"]:
+        lines.extend(["", "## Limitations", *[f"- {item}" for item in value["limitations"]]])
+    cited = [source_catalog[item] for item in value["citations"] if item in source_catalog]
+    if cited:
+        lines.extend(["", "## Sources"])
+        lines.extend(f"- [{source['title']}]({source['url']})" if source.get("url") else f"- {source['title']}" for source in cited)
+    return "\n".join(lines)
 
 
 def _normalise_agent_data(value: dict, allowed_sources: set[str]) -> dict:
@@ -563,7 +639,7 @@ def _normalise_coding_data(value: dict) -> dict:
 
 def _normalise_multifile_coding_data(value: dict) -> dict:
     files = []
-    for item in _list(value.get("files"), 3):
+    for item in _list(value.get("files"), 8):
         if not isinstance(item, dict):
             continue
         normalized = _normalise_coding_data({**item, "summary": value.get("summary"), "findings": []})
@@ -571,6 +647,56 @@ def _normalise_multifile_coding_data(value: dict) -> dict:
     if not files:
         raise ValueError("Coding Agent did not return any complete source files.")
     return {"summary": str(value.get("summary") or "Implementation proposed.")[:1200], "files": files, "findings": [str(item)[:600] for item in _list(value.get("findings"), 12)]}
+
+
+def _normalise_implementation_compliance(value: dict, deterministic_issues: list[dict]) -> dict:
+    requirements = []
+    for item in _list(value.get("requirements"), 20):
+        if not isinstance(item, dict) or not str(item.get("requirement") or "").strip():
+            continue
+        status = str(item.get("status") or "missing").strip().lower()
+        requirements.append({
+            "requirement": str(item["requirement"]).strip()[:500],
+            "status": status if status in {"implemented", "missing", "placeholder"} else "missing",
+            "evidence": str(item.get("evidence") or "No concrete implementation evidence was identified.").strip()[:1200],
+            "files": [str(name).strip()[:255] for name in _list(item.get("files"), 8) if str(name).strip()],
+            "verification": "none",
+        })
+    issues = [str(item).strip()[:800] for item in _list(value.get("issues"), 20) if str(item).strip()]
+    for issue in deterministic_issues:
+        rendered = f"{issue.get('file')}:{issue.get('line')} — {issue.get('description')}"
+        if rendered not in issues:
+            issues.append(rendered[:800])
+    passed = bool(requirements) and not deterministic_issues and not issues and all(item["status"] == "implemented" for item in requirements)
+    return {
+        "summary": str(value.get("summary") or "Implementation compliance inspected.").strip()[:1600],
+        "requirements": requirements,
+        "issues": issues[:20],
+        "deterministic_issues": deterministic_issues,
+        "findings": [*deterministic_issues, *[
+            {"code": "semantic_review", "file": "project", "line": 0, "description": issue, "severity": "high"}
+            for issue in issues if not any(issue.endswith(str(item.get("description") or "")) for item in deterministic_issues)
+        ]],
+        "passed": passed,
+    }
+
+
+def _apply_test_compliance(compliance: dict, source_files: list[dict], test_files: list[dict], test_cases: list[dict], execution: dict) -> dict:
+    integrity = inspect_test_integrity(source_files, test_files)
+    existing_deterministic = [item for item in compliance.get("deterministic_issues", []) if item.get("code") != "unused_test_stub"]
+    deterministic = [*existing_deterministic, *integrity]
+    requirements = apply_verification_coverage(compliance.get("requirements", []), test_cases, execution)
+    semantic_findings = [item for item in compliance.get("findings", []) if item.get("code") == "semantic_review"]
+    findings = [*deterministic, *semantic_findings]
+    issues = [f"{item.get('file')}:{item.get('line')} — {item.get('description')}" for item in findings]
+    return {
+        **compliance,
+        "requirements": requirements,
+        "deterministic_issues": deterministic,
+        "findings": findings,
+        "issues": issues,
+        "passed": bool(requirements) and not findings and all(item.get("status") == "implemented" and item.get("verification") == "executed" for item in requirements),
+    }
 
 
 def _normalise_testing_data(value: dict) -> dict:
@@ -584,7 +710,124 @@ def _normalise_testing_data(value: dict) -> dict:
             })
     if not cases:
         raise ValueError("Testing Agent did not return any proposed test cases.")
-    return {"summary": str(value.get("summary") or "Test cases proposed.").strip()[:1200], "executed": False, "test_cases": cases}
+    test_files = []
+    for item in _list(value.get("test_files"), 8):
+        if not isinstance(item, dict) or not str(item.get("filename") or "").strip() or not str(item.get("code") or "").strip():
+            continue
+        test_files.append({
+            "filename": safe_relative_path(str(item["filename"]).strip()),
+            "code": str(item["code"]),
+            "language": str(item.get("language") or "python").strip().lower()[:40],
+        })
+    return {"summary": str(value.get("summary") or "Test cases proposed.").strip()[:1200], "executed": False, "test_cases": cases, "test_files": test_files}
+
+
+def _persist_generated_artifacts(db, task: Task, run: TaskRun, files: list[dict], artifact_type: str, attempt: int, execution: dict | None = None) -> None:
+    execution = execution or {}
+    for item in files:
+        path = safe_relative_path(str(item["filename"]))
+        db.add(GeneratedFileArtifact(
+            task_id=task.id, run_id=run.id, path=path, artifact_type=artifact_type,
+            language=str(item.get("language") or "text")[:40], content=str(item.get("code") or ""),
+            sha256=content_hash(str(item.get("code") or "")), generation_attempt=attempt,
+            parse_status=str(item.get("parse_status") or "passed"),
+            execution_status=str(execution.get("status") or "proposed"), test_summary=execution,
+        ))
+
+
+def _validate_software_report_contract(data: dict) -> None:
+    if any(not complete_sentence(str(item)) for item in data.get("design_decisions", [])):
+        raise ValueError("A design decision is incomplete or truncated.")
+    merged = data.get("consistency_findings", [])
+    unresolved = bool(merged)
+    text = json.dumps(data, ensure_ascii=False).lower()
+    if unresolved and "no cross-file references or unresolved inconsistencies" in text:
+        raise ValueError("The report contradicts its merged consistency findings.")
+    finding_ids = [str(item.get("id") or "") for item in merged]
+    semantic_keys = [(
+        str(item.get("kind") or "").casefold(),
+        tuple(sorted(str(name).casefold() for name in item.get("files", []) if str(name).strip())),
+        re.sub(r"\s+", " ", str(item.get("description") or "").casefold()).strip(),
+    ) for item in merged]
+    if any(not finding_id for finding_id in finding_ids) or len(finding_ids) != len(set(finding_ids)) or len(semantic_keys) != len(set(semantic_keys)):
+        raise ValueError("The report contains duplicate consistency findings.")
+    allowed_statuses = {"EXECUTED", "FAILED", "PROPOSED", "INCOMPLETE"}
+    file_statuses = data.get("file_statuses", [])
+    expected_files = {str(item.get("filename")) for item in data.get("implementation", {}).get("files", [])}
+    status_files = [str(item.get("filename")) for item in file_statuses]
+    if expected_files and (set(status_files) != expected_files or len(status_files) != len(set(status_files))):
+        raise ValueError("Every shipped implementation file must have exactly one report status.")
+    if any(str(item.get("status")) not in allowed_statuses for item in file_statuses):
+        raise ValueError("A generated file has a status outside the enforced report vocabulary.")
+    if any(item.get("status") == "FAILED" and not item.get("failure_summary") for item in file_statuses):
+        raise ValueError("A FAILED generated file must include a real failure summary.")
+    if any(item.get("status") == "PROPOSED" and not item.get("reason") for item in file_statuses):
+        raise ValueError("A PROPOSED generated file must explain why it was never executed.")
+    compliance_rows = data.get("implementation_compliance", {}).get("requirements", [])
+    if any(item.get("verification") not in {"executed", "skipped-only", "none"} for item in compliance_rows):
+        raise ValueError("Every implementation requirement must include a valid verification status.")
+    if any(item.get("status") == "implemented" and item.get("verification") != "executed" for item in compliance_rows):
+        raise ValueError("An implementation requirement cannot remain IMPLEMENTED without executed test coverage.")
+
+
+def _failure_summary(execution: dict) -> str:
+    counts = execution.get("counts", {})
+    names = [str(item.get("name") or "test") for item in execution.get("tests", []) if item.get("status") in {"failed", "error"}]
+    total = int(counts.get("failed", 0)) + int(counts.get("error", 0))
+    detail = ", ".join(names[:3]) or str(execution.get("reason") or "full suite did not pass")
+    if len(names) > 3:
+        detail += f", and {len(names) - 3} more"
+    return f"tests ran, {total} failing: {detail}"
+
+
+def _file_statuses(files: list[dict], execution: dict, compliance: dict | None = None) -> list[dict]:
+    status = str(execution.get("status") or "proposed")
+    counts = execution.get("counts", {})
+    compliance = compliance or {}
+    if compliance and not compliance.get("passed", False):
+        chip, reason = "FAILED", ""
+        issue_text = "; ".join(str(item) for item in compliance.get("issues", [])[:3])
+        missing = [str(item.get("requirement")) for item in compliance.get("requirements", []) if item.get("status") != "implemented"]
+        detail = issue_text or ", ".join(missing[:3]) or "implementation requirements were not proven by the generated artifacts"
+        failure = f"implementation compliance failed: {detail}"
+    elif status == "executed":
+        chip, reason, failure = "EXECUTED", "", ""
+    elif status == "failed":
+        chip, reason, failure = "FAILED", "", _failure_summary(execution)
+    elif status == "incomplete":
+        chip, reason, failure = "INCOMPLETE", str(execution.get("reason") or "Source regeneration was exhausted."), ""
+    else:
+        chip, reason, failure = "PROPOSED", str(execution.get("reason") or "The generated suite was never executed."), ""
+    return [{
+        "filename": str(item.get("filename") or "artifact"), "status": chip,
+        "counts": counts, "reason": reason, "failure_summary": failure,
+    } for item in files]
+
+
+def _limitations_from_file_statuses(file_statuses: list[dict]) -> list[str]:
+    limitations: list[str] = []
+    for status in ("FAILED", "PROPOSED", "INCOMPLETE", "EXECUTED"):
+        items = [item for item in file_statuses if item["status"] == status]
+        if not items:
+            continue
+        paths = ", ".join(f"`{item['filename']}`" for item in items)
+        if status == "FAILED":
+            limitations.append(f"FAILED — {paths}: {items[0]['failure_summary']}.")
+        elif status == "PROPOSED":
+            limitations.append(f"PROPOSED — {paths} were never executed: {items[0]['reason']}")
+        elif status == "INCOMPLETE":
+            limitations.append(f"INCOMPLETE — {paths} were not shipped: {items[0]['reason']}")
+        else:
+            counts = items[0].get("counts", {})
+            limitations.append(f"EXECUTED — {paths}: {counts.get('passed', 0)} passed, {counts.get('failed', 0)} failed, {counts.get('error', 0)} errors, {counts.get('skipped', 0)} skipped.")
+    return limitations
+
+
+def _actionable_open_findings(findings: list[dict]) -> list[dict]:
+    return [
+        item for item in findings
+        if item.get("status") == "still_open" and item.get("severity") in {"error", "warning"}
+    ]
 
 
 def _normalise_dependency_assumptions(value: dict) -> dict:
@@ -637,7 +880,7 @@ def _normalise_review_data(value: dict) -> dict:
 
 def _normalise_documentation(value: dict) -> dict:
     files = []
-    for item in _list(value.get("files"), 3):
+    for item in _list(value.get("files"), 8):
         if isinstance(item, dict) and str(item.get("doc_block") or "").strip() and str(item.get("usage_example") or "").strip():
             files.append({"filename": str(item.get("filename") or "source")[:255], "language": str(item.get("language") or "text")[:40], "doc_block": str(item["doc_block"])[:12000], "usage_example": str(item["usage_example"])[:8000]})
     if not files:
@@ -756,9 +999,15 @@ def _specialist_markdown(agent_id: str, data: dict) -> str:
             *(["", "**Implementation notes**", *findings] if findings else []),
         ])
     if agent_id == "testing":
-        lines = ["### Testing Agent", data["summary"], "", "**Status: Proposed — not executed**"]
+        execution = data.get("execution", {})
+        status = str(execution.get("status") or "proposed").upper()
+        counts = execution.get("counts", {})
+        lines = ["### Testing Agent", data["summary"], "", f"**Status: {status}**",
+                 f"**Results:** {counts.get('passed', 0)} passed, {counts.get('failed', 0)} failed, {counts.get('error', 0)} errors, {counts.get('skipped', 0)} skipped"]
         for index, item in enumerate(data["test_cases"], start=1):
             lines.extend(["", f"{index}. **{item['name']}**", f"   - Scenario: {item['scenario']}", f"   - Expected: {item['expected_result']}"])
+        for item in execution.get("tests", []):
+            lines.append(f"- `{item.get('name', 'test')}` — **{str(item.get('status', 'error')).upper()}**{': ' + item.get('message', '') if item.get('message') else ''}")
         return "\n".join(lines)
     lines = ["### Code Review Agent", data["summary"]]
     for item in data["findings"]:
@@ -766,7 +1015,23 @@ def _specialist_markdown(agent_id: str, data: dict) -> str:
     return "\n".join(lines)
 
 
-def _software_report_data(task: Task, prior_outputs: list[dict]) -> dict:
+def _test_execution_markdown(execution: dict) -> str:
+    status = str(execution.get("status") or "not_executed")
+    counts = execution.get("counts", {})
+    lines = [
+        "### Test Execution",
+        f"**Status:** {status.replace('_', ' ').upper()}",
+        f"**Results:** {counts.get('passed', 0)} passed, {counts.get('failed', 0)} failed, {counts.get('error', 0)} errors, {counts.get('skipped', 0)} skipped",
+    ]
+    if execution.get("reason"):
+        lines.append(f"**Reason:** {execution['reason']}")
+    for item in execution.get("tests", []):
+        excerpt = item.get("output_excerpt") or item.get("message") or "No output was emitted."
+        lines.append(f"- `{item.get('name', 'test')}` — **{str(item.get('status', 'error')).upper()}** — {excerpt}")
+    return "\n".join(lines)
+
+
+def _software_report_data(task: Task, prior_outputs: list[dict], merged_findings: list[dict]) -> dict:
     by_agent = {item["agent_id"]: item.get("data", {}) for item in prior_outputs}
     design = by_agent.get("design", {})
     coding = by_agent.get("coding", {})
@@ -775,63 +1040,106 @@ def _software_report_data(task: Task, prior_outputs: list[dict]) -> dict:
     dependencies = by_agent.get("dependency-assumptions", {})
     edge_cases = by_agent.get("edge-case-enumeration", {})
     documentation = by_agent.get("documentation-generator", {})
-    cross_file = by_agent.get("cross-file-consistency", {})
+    compliance = by_agent.get("implementation-compliance", {})
+    cross_file = coding.get("consistency") or by_agent.get("cross-file-consistency", {})
     files = [item for item in coding.get("files", []) if isinstance(item, dict) and item.get("code")]
     if not files:
         raise ValueError("The final software report cannot be completed without Coding Agent source code.")
     if not testing.get("test_cases"):
         raise ValueError("The final software report cannot be completed without proposed test cases.")
-    return {
-        "title": task.title, "summary": "Software design and code advisory deliverable. Code and tests are proposed and have not been executed.",
-        "design_decisions": [item for item in [design.get("summary"), *design.get("findings", [])] if item],
+    execution = testing.get("execution", {"status": "proposed", "counts": {}})
+    finding_views, assembler_revised = guarded_views(merged_findings)
+    decisions = [str(item).strip() for item in [design.get("summary"), *design.get("findings", [])] if str(item).strip()]
+    file_statuses = _file_statuses(files, execution, compliance)
+    limitations = _limitations_from_file_statuses(file_statuses)
+    result = {
+        "title": task.title, "summary": "Software design and code advisory deliverable backed by persisted source artifacts and explicit execution evidence.",
+        "design_decisions": decisions,
         "implementation": {**coding, "files": files}, "cross_file_check": cross_file,
+        "implementation_compliance": compliance,
         "dependency_assumptions": dependencies.get("dependencies", []),
         "edge_cases": edge_cases.get("edge_cases", []), "test_cases": testing["test_cases"],
         "coverage_gaps": _uncovered_edge_case_gaps(edge_cases.get("edge_cases", []), testing["test_cases"]),
+        "test_execution": execution, "revision_rounds": testing.get("revision_rounds", 0),
+        "file_statuses": file_statuses,
+        "findings": merged_findings, "finding_views": finding_views, "assembler_revised": assembler_revised,
         "review_summary": review.get("summary", "Code review was not available."),
         "review_findings": review.get("findings", []),
         "documentation": documentation,
-        "limitations": ["Generated code has not been executed or verified in a sandbox.", "All test cases are proposed and were not executed."],
+        "limitations": limitations,
         "sources": [],
     }
+    _validate_software_report_contract({**result, "consistency_findings": merged_findings})
+    return result
 
 
 def _software_report_markdown(data: dict) -> str:
     implementation = data["implementation"]
     lines = [f"# {data['title']}", "", data["summary"], "", "## Design decisions"]
     lines.extend(f"- {item}" for item in data["design_decisions"])
-    lines.extend(["", "## Proposed implementation — not executed"])
+    execution = data.get("test_execution", {})
+    counts = execution.get("counts", {})
+    statuses = {item["filename"]: item for item in data.get("file_statuses", [])}
+    lines.extend(["", "## Generated implementation artifacts"])
     for file in implementation["files"]:
-        lines.extend(["", f"### `{file['filename']}`", f"**Language:** {file['language']}  ",
-                      f"**Dependencies:** {', '.join(file['dependencies']) or 'None'}", "",
+        file_status = statuses.get(file["filename"], {"status": "PROPOSED", "reason": "Execution evidence was unavailable.", "failure_summary": ""})
+        chip = file_status["status"]
+        lines.extend(["", f"### `{file['filename']}` — **{chip}**",
+                      f"- Artifact path: `{file['filename']}`",
+                      f"- SHA-256: `{content_hash(file['code'])}`",
+                      f"- Syntax: {file.get('parse_status', 'passed')}",
+                      f"- Tests: {counts.get('passed', 0)} passed, {counts.get('failed', 0)} failed, {counts.get('skipped', 0)} skipped, {counts.get('error', 0)} errors",
+                      f"- Language: {file['language']}", f"- Dependencies: {', '.join(file['dependencies']) or 'None'}", "",
                       f"```{file['language']}", file["code"], "```"])
-    cross_file = data.get("cross_file_check", {})
-    lines.extend(["", "## Cross-file consistency"])
-    compiler = cross_file.get("compiler_validation") or {}
-    if compiler:
-        lines.append(f"- **Compiler validation:** {compiler.get('status', 'unavailable')} ({compiler.get('tool') or compiler.get('language') or 'tool unavailable'})")
-        lines.extend(f"  - {item}" for item in compiler.get("diagnostics", [])[:10])
-    for item in cross_file.get("internal_dependencies", []):
-        lines.append(f"- `{item['source_file']}` → `{item['target_file']}`: {', '.join(item.get('references', []))}")
-    for item in cross_file.get("inconsistencies", []):
-        lines.append(f"- **Unresolved:** {item['message']}")
-    if not cross_file.get("internal_dependencies") and not cross_file.get("inconsistencies"):
-        lines.append("- No cross-file references or unresolved inconsistencies were detected.")
-    lines.extend(["", "## Dependency assumptions — not verified by execution"])
-    for item in data["dependency_assumptions"]:
-        location = " → ".join(part for part in [item.get("source_file"), item.get("target_file")] if part)
-        lines.extend([f"- **{item['name']}** ({item.get('category', 'external')})",
-                      *([f"  - Files: {location}"] if location else []),
-                      f"  - Assumed behavior: {item['assumed_behavior']}", "  - Status: not verified by execution"])
-    if not data["dependency_assumptions"]:
-        lines.append("- No dependency assumptions were identified.")
+        if file_status.get("failure_summary"):
+            lines.append(f"- Failure summary: {file_status['failure_summary']}")
+        elif file_status.get("reason"):
+            lines.append(f"- Execution reason: {file_status['reason']}")
+    compliance = data.get("implementation_compliance", {})
+    lines.extend(["", "## Implementation compliance", "", compliance.get("summary", "Implementation compliance was not available.")])
+    for item in compliance.get("requirements", []):
+        evidence_files = ", ".join(f"`{name}`" for name in item.get("files", [])) or "No file evidence"
+        lines.extend([
+            f"- **{str(item.get('status', 'missing')).upper()} — {item.get('requirement', 'Requirement')}**",
+            f"  - Verification: **{str(item.get('verification', 'none')).upper()}**",
+            f"  - Evidence: {item.get('evidence', 'None')}",
+            f"  - Files: {evidence_files}",
+        ])
+    grouped_findings: dict[str, list[dict]] = {}
+    for finding in compliance.get("findings", []):
+        grouped_findings.setdefault(str(finding.get("code") or "compliance"), []).append(finding)
+    for code, findings in grouped_findings.items():
+        lines.extend(["", f"### Finding code: `{code}`"])
+        for finding in findings:
+            lines.append(f"- **{str(finding.get('severity', 'high')).upper()}** — `{finding.get('file', 'project')}:{finding.get('line', 0)}` — {finding.get('description', '')}")
+    finding_views = data.get("finding_views", {"cross_file": [], "dependency": []})
+    lines.extend(["", "## Cross-file consistency findings"])
+    for item in finding_views["cross_file"]:
+        files = ", ".join(f"`{name}`" for name in item.get("files", [])) or "project-wide"
+        lines.append(f"- **{item['severity'].upper()} · {item['status']}** ({files}): {item['description']}")
+    if not finding_views["cross_file"]:
+        lines.append("- No issues found.")
+    lines.extend(["", "## Dependency findings — not verified by execution"])
+    for item in finding_views["dependency"]:
+        files = ", ".join(f"`{name}`" for name in item.get("files", [])) or "project-wide"
+        lines.append(f"- **{item['severity'].upper()} · {item['status']}** ({files}): {item['description']}")
+    if not finding_views["dependency"]:
+        lines.append("- No issues found.")
     lines.extend(["", "## Edge Case Enumeration — inspection only"])
     for item in data["edge_cases"]:
         scope = "cross-file" if item.get("cross_file") else item.get("file", "single-file")
         lines.extend([f"- **{item['description']}** — {item['inspection_status']} ({scope})", f"  - Why it matters: {item['why_it_matters']}"])
-    lines.extend(["", "## Proposed test cases — not executed"])
-    for index, item in enumerate(data["test_cases"], start=1):
-        lines.extend([f"{index}. **{item['name']}**", f"   - Scenario: {item['scenario']}", f"   - Expected result: {item['expected_result']}"])
+    suite_status = str(execution.get("status") or "proposed")
+    test_heading = "Proposed test cases — not executed" if suite_status not in {"executed", "failed"} else "Test results"
+    lines.extend(["", f"## {test_heading}"])
+    if suite_status not in {"executed", "failed"}:
+        lines.append(f"**Reason:** {execution.get('reason') or 'The generated tests were not run.'}")
+        for index, item in enumerate(data["test_cases"], start=1):
+            lines.extend([f"{index}. **PROPOSED — {item['name']}**", f"   - Scenario: {item['scenario']}", f"   - Expected result: {item['expected_result']}"])
+    else:
+        for item in execution.get("tests", []):
+            excerpt = item.get("output_excerpt") or item.get("message") or "No output was emitted."
+            lines.append(f"- `{item.get('name', 'test')}` — **{str(item.get('status', 'error')).upper()}** — {excerpt}")
     if data["coverage_gaps"]:
         lines.extend(["", "## Edge-case coverage gaps", "", "These unhandled or unclear cases are not covered by the proposed tests:"])
         lines.extend(f"- **{item['description']}** — {item['inspection_status']}" for item in data["coverage_gaps"])
@@ -842,7 +1150,8 @@ def _software_report_markdown(data: dict) -> str:
     if documentation.get("files"):
         lines.extend(["", "## Documentation Generator", documentation.get("summary", ""), "", documentation.get("module_summary", "")])
         for item in documentation["files"]:
-            lines.extend(["", f"### `{item['filename']}`", f"```{item['language']}", item["doc_block"], "```", "", "**Usage example**", "", f"```{item['language']}", item["usage_example"], "```"])
+            chip = statuses.get(item["filename"], {}).get("status", "PROPOSED")
+            lines.append(f"- `{item['filename']}` — **{chip}**. Generated documentation metadata is associated with the persisted artifact at `{item['filename']}`; source is not duplicated here.")
     lines.extend(["", "## Limitations", *[f"- {item}" for item in data["limitations"]]])
     return "\n".join(lines).strip()
 
@@ -1264,7 +1573,8 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
             web_sources = list(db.scalars(select(TaskSource).where(TaskSource.task_id == task.id)))
             visual_requirement = detect_visual_requirement(task.prompt)
             _event(db, run.id, "task_requirements_captured", **visual_requirement)
-            if resume_from <= 1 and task.activity_id in {"research-report", "planning-strategy"} and retrieval.enabled:
+            custom_research = task.activity_id == "custom-workflow" and any(step.get("agent_id") == "research" for step in plan.steps)
+            if resume_from <= 1 and (task.activity_id in {"research-report", "planning-strategy"} or custom_research) and retrieval.enabled:
                 try:
                     pricing_requested = any(item.get("request_id") == "pricing-comparison" for item in visual_requirement.get("visual_requests", []))
                     competitors = await _competitor_search_names(task) if task.activity_id == "planning-strategy" or pricing_requested else []
@@ -1328,6 +1638,12 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
                         status="completed", attempt=completed.attempt, output=completed.output,
                         started_at=completed.started_at, completed_at=completed.completed_at,
                     ))
+                for finding in db.scalars(select(SoftwareFinding).where(SoftwareFinding.run_id == previous_run_id)):
+                    db.add(SoftwareFinding(
+                        task_id=task.id, run_id=run.id, fingerprint=finding.fingerprint,
+                        kind=finding.kind, severity=finding.severity, files=finding.files,
+                        description=finding.description, status=finding.status,
+                    ))
                 previous_failed = db.scalar(select(AgentStepRun).where(AgentStepRun.run_id == previous_run_id, AgentStepRun.position == resume_from).order_by(AgentStepRun.attempt.desc()))
                 retry_attempt = (previous_failed.attempt + 1) if previous_failed else 2
                 _event(db, run.id, "completed_steps_restored", count=len(completed_steps), previous_run_id=str(previous_run_id))
@@ -1342,6 +1658,26 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
                     db.commit()
                     return
                 agent_id = step["agent_id"]
+                if step.get("node_type") == "approval" or agent_id == "user-approval":
+                    previous_title = plan.steps[position - 2].get("title", "completed specialist") if position > 1 else "completed specialist"
+                    review_request = str(step.get("instructions") or f"Review the {previous_title} output shown below and decide whether the remaining workflow should continue.").strip()
+                    step_run = AgentStepRun(
+                        run_id=run.id, agent_id="user-approval", position=position,
+                        status="waiting_for_input", attempt=1, started_at=_now(),
+                        output={"agent_id": "user-approval", "content": step.get("description", "User approval is required."), "data": {"node_id": step.get("node_id"), "instructions": step.get("instructions", "")}},
+                    )
+                    checkpoint = ClarificationQuestion(
+                        task_id=task.id, run_id=run.id, kind="user_approval",
+                        step_position=position, node_id=step.get("node_id"),
+                        question=f"{step.get('title', 'User approval')}: {review_request}",
+                    )
+                    db.add_all([step_run, checkpoint])
+                    run.current_step = position
+                    run.status = "waiting_for_input"
+                    task.status = "waiting_for_input"
+                    _event(db, run.id, "checkpoint_waiting", node_id=step.get("node_id"), position=position, title=step.get("title"))
+                    db.commit()
+                    return
                 migration_models = {
                     "clarification": settings.clarification_model_migration,
                     "migration-analysis": settings.migration_analysis_model,
@@ -1349,7 +1685,7 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
                     "behavior-comparison": settings.behavior_comparison_model,
                     "report": settings.report_model_migration,
                 }
-                selected_model = migration_models.get(agent_id, settings.general_model) if task.activity_id == "code-migration" else settings.analysis_model if agent_id == "computation" else settings.coding_model if agent_id in {"coding", "testing"} else settings.general_model
+                selected_model = migration_models.get(agent_id, settings.general_model) if task.activity_id == "code-migration" else settings.analysis_model if agent_id == "computation" else settings.coding_model if agent_id in {"coding", "implementation-compliance", "testing"} else settings.general_model
                 step_run = AgentStepRun(
                     run_id=run.id, agent_id=agent_id, position=position,
                     status="running", attempt=retry_attempt if position == resume_from else 1, started_at=_now(),
@@ -1359,7 +1695,7 @@ async def execute_task(task_id: UUID, run_id: UUID, resume_from: int = 1, previo
                 _event(db, run.id, "step_started", agent_id=agent_id, position=position)
                 db.commit()
 
-                is_final = position == len(plan.steps)
+                is_final = position == len(plan.steps) and task.activity_id != "custom-workflow"
                 prompt = _agent_prompt(task, step, prior_outputs, answers, documents, web_sources)
                 if task.activity_id == "planning-strategy" and agent_id in {"research", "analysis"}:
                     prompt += """
@@ -1371,6 +1707,7 @@ Strategy research depth requirements:
 - Prefer official company pages, filings, established market-research firms, and financial/business press over roundup sites."""
                 if agent_id == "cross-file-consistency":
                     data = {"summary": f"Checked {len(cross_file_check['files'])} uploaded source file(s).", **cross_file_check}
+                    upsert_findings(db, task, run, "cross_file", cross_file_entries(cross_file_check))
                     lines = ["### Cross-File Consistency Agent", data["summary"]]
                     lines.extend(f"- Internal: {item['source_file']} → {item['target_file']} ({', '.join(item['references'])})" for item in data["internal_dependencies"])
                     lines.extend(f"- External: {item['source_file']} → {item['dependency']} ({item['category']})" for item in data["external_dependencies"])
@@ -1513,7 +1850,11 @@ Return only JSON with a summary field."""
                     data = {"summary": str(report_data.get("summary") or "Single-file migration advisory completed.")[:1200]}
                     content = _migration_report_markdown(task, data["summary"], prior_outputs, migration_document)
                 elif is_final and task.activity_id == "software-development":
-                    data = _software_report_data(task, prior_outputs)
+                    final_coding = next((item.get("data", {}) for item in prior_outputs if item.get("agent_id") == "coding"), {})
+                    persisted_findings = finalize_findings(db, run.id, final_coding.get("consistency", {}))
+                    data = _software_report_data(task, prior_outputs, serialize_findings(persisted_findings))
+                    if data.get("assembler_revised"):
+                        _event(db, run.id, "report_findings_automatically_revised", reason="Contradictory finding views were rebuilt from the merged registry.")
                     content = _software_report_markdown(data)
                 elif is_final:
                     claims = list(db.scalars(select(Claim).where(Claim.task_id == task.id)))
@@ -1546,15 +1887,104 @@ Resolve every visual request independently. Use datasets for numeric line/bar co
                     coding_prompt = prompt + f"""
 
 Cross-file consistency check: {json.dumps(cross_file_check, ensure_ascii=False)}
-Return the actual complete runnable proposed source files, not prose descriptions. Produce one to three internally consistent files using exactly this JSON structure:
+Return the actual complete runnable proposed source files, not prose descriptions. Produce the complete internally consistent project source set (up to eight files) using exactly this JSON structure:
 {{"summary":"human-readable explanation","files":[{{"filename":"example.py","code":"complete source code","language":"python","dependencies":["dependency"]}}],"findings":["implementation note"]}}
-Every code field is mandatory. Preserve uploaded filenames where appropriate, ensure internal imports and called symbols match across files, and do not use placeholders, ellipses, TODO-only bodies, or Markdown fences inside JSON strings."""
-                    raw_data = await ollama.generate_json(
-                        coding_prompt, system="You are OrchestAI's multi-file Coding Agent. Produce complete, mutually consistent proposed files as valid JSON.",
-                        model=selected_model, max_tokens=4800, response_schema=MULTI_FILE_CODING_SCHEMA,
-                    )
-                    data = _normalise_multifile_coding_data(raw_data)
-                    content = "\n".join(["### Coding Agent", data["summary"], "", *[f"#### `{item['filename']}`\n```{item['language']}\n{item['code']}\n```" for item in data["files"]]])
+Every code field is mandatory. Implement the user's requested behavior rather than scaffolding it. A class or function that merely echoes its input, contains pass/TODO/NotImplementedError, or uses Dummy/Fake/Placeholder/Stub behavior is forbidden unless the user explicitly requested a test double. Do not create cloud/network clients or load runtime models at module import time; use factories, dependency injection, or application lifecycle hooks. Preserve uploaded filenames where appropriate, ensure internal imports and called symbols match across files, and do not use placeholders, ellipses, TODO-only bodies, or Markdown fences inside JSON strings."""
+                    validation_results: list[dict] = []
+                    for generation_attempt in range(1, 4):
+                        raw_data = await ollama.generate_json(
+                            coding_prompt, system="You are OrchestAI's multi-file Coding Agent. Produce complete, mutually consistent proposed files as valid JSON.",
+                            model=selected_model, max_tokens=6000, response_schema=MULTI_FILE_CODING_SCHEMA,
+                        )
+                        data = _normalise_multifile_coding_data(raw_data)
+                        valid, validation_results = validate_files(data["files"])
+                        if valid:
+                            break
+                        coding_prompt += f"\n\nThe previous generation was rejected as incomplete/unparseable: {json.dumps(validation_results)}. Regenerate every file completely."
+                        _event(db, run.id, "generated_code_rejected", attempt=generation_attempt, diagnostics=validation_results)
+                    if not all(item.get("valid") for item in validation_results):
+                        raise ValueError("Coding Agent produced incomplete generation after three attempts.")
+                    for file in data["files"]:
+                        file["filename"] = safe_relative_path(file["filename"])
+                        file["parse_status"] = "passed"
+                    data["generation_attempts"] = generation_attempt
+                    data["syntax_validation"] = validation_results
+                    data["consistency"] = analyze_source_unit(data["files"])
+                    upsert_findings(db, task, run, "cross_file", cross_file_entries(data["consistency"]))
+                    _persist_generated_artifacts(db, task, run, data["files"], "source", generation_attempt)
+                    content = "\n".join(["### Coding Agent", data["summary"], "", *[f"- `{item['filename']}` — syntax validated with {validation_results[index]['tool']}; persisted as a task artifact." for index, item in enumerate(data["files"]) ]])
+                    _event(db, run.id, "generated_artifacts_persisted", artifact_type="source", count=len(data["files"]), generation_attempts=generation_attempt)
+                elif agent_id == "implementation-compliance":
+                    coding_output = next((item for item in prior_outputs if item["agent_id"] == "coding"), None)
+                    if coding_output is None:
+                        raise ValueError("Implementation Compliance requires Coding Agent artifacts.")
+                    coding_data = coding_output.get("data", {})
+                    design_data = next((item.get("data", {}) for item in prior_outputs if item.get("agent_id") == "design"), {})
+
+                    async def inspect_compliance(files: list[dict]) -> dict:
+                        deterministic = inspect_implementation(files)
+                        compliance_prompt = f"""Audit whether the generated project actually implements the requested software rather than merely describing or scaffolding it.
+Original user request: {task.prompt}
+Design decisions: {json.dumps(design_data, ensure_ascii=False)[:16000]}
+Generated files: {json.dumps(files, ensure_ascii=False)[:60000]}
+Deterministic implementation issues: {json.dumps(deterministic, ensure_ascii=False)}
+
+Create a requirement-by-requirement implementation matrix. Every material requested capability must be a separate requirement. Mark it implemented only when concrete executable logic exists in a named file. Mark dummy identity behavior, hard-coded success, empty bodies, synthetic return values, unfitted/uninitialized runtime objects, and descriptive scaffolding as placeholder. Mark absent behavior as missing. Check model/component lifecycle, dependency injection, startup/runtime behavior, and cross-file integration. Do not accept syntax alone as implementation. Return only the required JSON."""
+                        raw = await ollama.generate_json(
+                            compliance_prompt,
+                            system="You are OrchestAI's strict Implementation Compliance quality gate. Demand concrete code evidence and return only valid JSON.",
+                            model=selected_model, max_tokens=2600, response_schema=IMPLEMENTATION_COMPLIANCE_SCHEMA,
+                        )
+                        return _normalise_implementation_compliance(raw, deterministic)
+
+                    data = await inspect_compliance(coding_data.get("files", []))
+                    repair_rounds = int(coding_data.get("repair_rounds_used", 0))
+                    _event(db, run.id, "implementation_compliance_checked", passed=data["passed"], issues=data["issues"], repair_round=repair_rounds)
+                    while not data["passed"] and repair_rounds < 2:
+                        repair_rounds += 1
+                        repair_prompt = f"""Regenerate the complete project so it genuinely implements every requested capability.
+Original request: {task.prompt}
+Design decisions: {json.dumps(design_data, ensure_ascii=False)[:16000]}
+Current files: {json.dumps(coding_data.get('files', []), ensure_ascii=False)[:60000]}
+Compliance matrix and issues: {json.dumps(data, ensure_ascii=False)[:24000]}
+
+Return every complete source file, including unchanged files, using the multi-file Coding Agent JSON contract. Replace all dummy/placeholder behavior with functional logic. Resolve missing initialization and import-time infrastructure side effects through explicit factories, dependency injection, or lifecycle functions. Do not weaken the requirements and do not claim behavior that is absent."""
+                        repaired_raw = await ollama.generate_json(
+                            repair_prompt,
+                            system="You repair incomplete generated projects into functional, internally consistent implementations. Return complete valid JSON only.",
+                            model=settings.coding_model, max_tokens=7000, response_schema=MULTI_FILE_CODING_SCHEMA,
+                        )
+                        repaired = _normalise_multifile_coding_data(repaired_raw)
+                        repaired_valid, repaired_validation = validate_files(repaired["files"])
+                        if repaired_valid:
+                            for file in repaired["files"]:
+                                file["filename"] = safe_relative_path(file["filename"])
+                                file["parse_status"] = "passed"
+                            repaired["syntax_validation"] = repaired_validation
+                            repaired["generation_attempts"] = int(coding_data.get("generation_attempts", 1)) + 1
+                            repaired["repair_rounds_used"] = repair_rounds
+                            repaired["consistency"] = analyze_source_unit(repaired["files"])
+                            upsert_findings(db, task, run, "cross_file", cross_file_entries(repaired["consistency"]))
+                            coding_data.clear()
+                            coding_data.update(repaired)
+                            _persist_generated_artifacts(db, task, run, repaired["files"], "source", repaired["generation_attempts"])
+                            data = await inspect_compliance(repaired["files"])
+                        else:
+                            data = {
+                                **data, "passed": False,
+                                "issues": [*data.get("issues", []), "Repair generation was incomplete or syntactically invalid."],
+                                "syntax_validation": repaired_validation,
+                            }
+                        _event(db, run.id, "implementation_repair_completed", repair_round=repair_rounds, passed=data["passed"], issues=data.get("issues", []))
+                    coding_data["repair_rounds_used"] = repair_rounds
+                    coding_data["implementation_compliance"] = data
+                    data["repair_rounds_used"] = repair_rounds
+                    if not data["passed"]:
+                        _event(db, run.id, "implementation_repair_budget_exhausted", repair_rounds=repair_rounds, issues=data.get("issues", []))
+                    content_lines = ["### Implementation Compliance", data["summary"], "", f"**Gate:** {'PASSED' if data['passed'] else 'FAILED'}", f"**Repair rounds used:** {repair_rounds}"]
+                    content_lines.extend(f"- **{item['status'].upper()}** — {item['requirement']}: {item['evidence']}" for item in data["requirements"])
+                    content_lines.extend(f"- **Issue:** {issue}" for issue in data["issues"])
+                    content = "\n".join(content_lines)
                 elif agent_id == "migration-analysis":
                     local_imports = (documents[0].structured_metadata or {}).get("local_imports", [])
                     analysis_prompt = prompt + f"""
@@ -1677,11 +2107,29 @@ Explain what these results mean. Do not introduce, calculate, estimate, transfor
                         )
                         data = _normalise_agent_data(raw_data, set())
                     content = _agent_markdown(agent_id, data, source_catalog)
+                elif agent_id == "evaluation" and task.activity_id == "software-development":
+                    coding_data = next((item["data"] for item in prior_outputs if item["agent_id"] == "coding"), {})
+                    testing_data = next((item["data"] for item in prior_outputs if item["agent_id"] == "testing"), {})
+                    compliance_data = next((item["data"] for item in prior_outputs if item["agent_id"] == "implementation-compliance"), {})
+                    merged = serialize_findings(finalize_findings(db, run.id, coding_data.get("consistency", {})))
+                    views, revised = guarded_views(merged)
+                    test_status = testing_data.get("execution", {}).get("status", "proposed")
+                    passed = bool(compliance_data.get("passed")) and test_status == "executed" and not _actionable_open_findings(merged)
+                    data = {
+                        "summary": "Programmatic software quality evaluation completed.",
+                        "findings": merged, "finding_views": views,
+                        "test_status": test_status,
+                        "implementation_compliance_passed": bool(compliance_data.get("passed")),
+                        "contradictions": [], "automatic_revision_used": revised,
+                        "passed": passed,
+                    }
+                    content = "\n".join(["### Evaluation Agent", data["summary"], "", *[f"- **{item['status']}**: {item['description']}" for item in merged]])
                 elif agent_id == "dependency-assumptions":
                     coding_data = next((item["data"] for item in prior_outputs if item["agent_id"] == "coding"), {})
+                    generated_consistency = coding_data.get("consistency") or cross_file_check
                     dependency_prompt = f"""Original request: {task.prompt}
 Generated files: {json.dumps(coding_data.get('files', []), ensure_ascii=False)[:40000]}
-Cross-file check: {json.dumps(cross_file_check, ensure_ascii=False)}
+Cross-file check of the generated files: {json.dumps(generated_consistency, ensure_ascii=False)}
 
 List every external dependency, internal cross-file dependency, and unresolved inconsistency separately. Include source_file and target_file where relevant. Do not claim verification. Each verification_status must be exactly 'not verified by execution'. Return only valid JSON."""
                     raw_data = await ollama.generate_json(
@@ -1699,10 +2147,11 @@ List every external dependency, internal cross-file dependency, and unresolved i
                                 "assumed_behavior": "The generated code assumes this dependency's installed API and runtime behavior match the calls made in the proposed implementation.",
                                 "verification_status": "not verified by execution",
                             })
-                    for dependency in cross_file_check.get("internal_dependencies", []):
+                    for dependency in generated_consistency.get("internal_dependencies", []):
                         data["dependencies"].append({"name": ", ".join(dependency.get("references", [])) or dependency["target_file"], "category": "internal cross-file", "source_file": dependency["source_file"], "target_file": dependency["target_file"], "assumed_behavior": "The referenced symbols and module interface remain compatible across the proposed files.", "verification_status": "not verified by execution"})
-                    for inconsistency in cross_file_check.get("inconsistencies", []):
+                    for inconsistency in generated_consistency.get("inconsistencies", []):
                         data["dependencies"].append({"name": inconsistency.get("reference", "unresolved reference"), "category": "unresolved inconsistency", "source_file": inconsistency.get("source_file", ""), "target_file": inconsistency.get("target_file", ""), "assumed_behavior": inconsistency["message"], "verification_status": "not verified by execution"})
+                    upsert_findings(db, task, run, "dependency", dependency_entries(data["dependencies"]))
                     content = "\n".join(["### Dependency Assumptions Agent", data["summary"], "", *[f"- **{item['name']}**: {item['assumed_behavior']} — not verified by execution" for item in data["dependencies"]]])
                 elif agent_id == "edge-case-enumeration":
                     coding_data = next((item["data"] for item in prior_outputs if item["agent_id"] == "coding"), {})
@@ -1717,16 +2166,154 @@ Independently enumerate concrete single-file and cross-file edge cases the code 
                     data = _normalise_edge_cases(raw_data)
                     content = "\n".join(["### Edge Case Enumeration Agent", data["summary"], "", *[f"- **{item['description']}** — {item['inspection_status']}: {item['why_it_matters']}" for item in data["edge_cases"]]])
                 elif agent_id == "testing":
+                    coding_output = next((item for item in prior_outputs if item["agent_id"] == "coding"), None)
+                    coding_data = coding_output.get("data", {}) if coding_output else {}
+                    compliance_output = next((item for item in prior_outputs if item["agent_id"] == "implementation-compliance"), None)
+                    compliance_data = compliance_output.get("data", {}) if compliance_output else {}
                     testing_prompt = prompt + """
 
-Inspect the complete proposed code from Coding and the Edge Case Enumeration supplied in prior outputs. You cannot execute it. Return distinct proposed test cases without claiming any passed. Return JSON exactly as:
-{"summary":"coverage summary","executed":false,"test_cases":[{"name":"test name","scenario":"specific input/setup","expected_result":"specific expected behavior"}]}
-Preserve each meaningful edge case as its own test case and include integration tests for internal imports, symbol compatibility, shared data contracts, and cross-file call paths. executed must be false."""
+Inspect the complete generated files and Edge Case Enumeration. Create complete executable pytest files for Python code in addition to the human-readable test case catalogue. All external services must be mocked: AWS with moto/Stubber/mock, HTTP with responses/httpx mocks, filesystem with tmp_path. Never contact a network or real infrastructure. Tests requiring a live service must use pytest.skip('requires live service'). Return JSON exactly as:
+{"summary":"coverage summary","executed":false,"test_cases":[{"name":"test name","scenario":"specific input/setup","expected_result":"specific expected behavior"}],"test_files":[{"filename":"test_feature.py","code":"complete pytest source","language":"python"}]}
+Preserve each meaningful edge case as its own test case and include integration tests for internal imports, symbol compatibility, shared data contracts, and cross-file call paths. Never embed real endpoints, credentials, API keys, tokens, cloud account identifiers, or tests that start long-running services. Use only clearly fictional example.test/example.com URLs inside mocked calls. If a case cannot be isolated, generate a test whose first executable action is pytest.skip('requires live service'). Do not claim execution; OrchestAI executes the returned files itself."""
                     raw_data = await ollama.generate_json(
-                        testing_prompt, system="You are OrchestAI's Testing Agent. Propose tests, but never claim execution.",
-                        model=selected_model, max_tokens=1200, response_schema=TESTING_RESPONSE_SCHEMA,
+                        testing_prompt, system="You are OrchestAI's Testing Agent. Generate isolated executable tests but never claim they ran. Return only valid JSON.",
+                        model=selected_model, max_tokens=4200, response_schema=TESTING_RESPONSE_SCHEMA,
                     )
                     data = _normalise_testing_data(raw_data)
+                    execution_step = AgentStepRun(
+                        run_id=run.id, agent_id="test-execution", position=position,
+                        status="running", attempt=1, started_at=_now(),
+                    )
+                    db.add(execution_step)
+                    _event(db, run.id, "test_suite_started", test_file_count=len(data["test_files"]), revision_round=0)
+                    db.commit()
+
+                    async def run_generated_suite(source_files: list[dict], revision_round: int) -> dict:
+                        if revision_round:
+                            _event(db, run.id, "test_suite_started", test_file_count=len(data["test_files"]), revision_round=revision_round)
+                            db.commit()
+                        result = await asyncio.to_thread(
+                            execute_python_tests,
+                            source_files,
+                            data["test_files"],
+                            per_file_seconds=settings.software_test_file_timeout_seconds,
+                            suite_seconds=settings.software_test_suite_timeout_seconds,
+                            event_callback=lambda event_type, payload: _persist_test_event(
+                                run.id, event_type, {**payload, "revision_round": revision_round}
+                            ),
+                        )
+                        _event(
+                            db, run.id, "test_suite_finished", status=result.get("status"),
+                            counts=result.get("counts", {}), duration_seconds=result.get("duration_seconds"),
+                            revision_round=revision_round, reason=result.get("reason", ""),
+                        )
+                        db.commit()
+                        return result
+
+                    tests_valid, test_validation = validate_files(data["test_files"])
+                    if not tests_valid:
+                        data["execution"] = {"status": "not_executed", "reason": "Generated test files were incomplete or unparseable.", "tests": [], "files": [], "counts": {"passed": 0, "failed": 0, "error": 0, "skipped": 0}, "syntax_validation": test_validation}
+                        _event(db, run.id, "test_suite_finished", status="not_executed", counts=data["execution"]["counts"], revision_round=0, reason=data["execution"]["reason"])
+                        db.commit()
+                    else:
+                        data["execution"] = await run_generated_suite(coding_data.get("files", []), 0)
+                    execution_compliance = _apply_test_compliance(
+                        compliance_data,
+                        coding_data.get("files", []), data["test_files"], data["test_cases"], data["execution"],
+                    )
+                    compliance_data.clear()
+                    compliance_data.update(execution_compliance)
+                    data["revision_rounds"] = int(coding_data.get("repair_rounds_used", 0))
+                    current_findings = serialize_findings(finalize_findings(db, run.id, coding_data.get("consistency", {})))
+                    actionable_open = _actionable_open_findings(current_findings)
+                    while (
+                        (data["execution"].get("status") == "failed" or actionable_open or not compliance_data.get("passed", False))
+                        and data["revision_rounds"] < 2 and coding_output is not None
+                    ):
+                        data["revision_rounds"] += 1
+                        repair_prompt = f"""Repair the complete generated implementation using both the real full-suite evidence and open merged findings below.
+Original request: {task.prompt}
+Current source files: {json.dumps(coding_data.get('files', []), ensure_ascii=False)[:50000]}
+Executable test files: {json.dumps(data.get('test_files', []), ensure_ascii=False)[:30000]}
+Full-suite result: {json.dumps(data['execution'], ensure_ascii=False)[:18000]}
+Open merged findings: {json.dumps(actionable_open, ensure_ascii=False)[:12000]}
+Implementation compliance: {json.dumps(compliance_data, ensure_ascii=False)[:16000]}
+Return every corrected source file, including unchanged files, using the Coding Agent multi-file JSON contract. Address failing tests, open findings, and missing/placeholder implementation requirements together. Do not weaken or delete valid tests."""
+                        repaired_raw = await ollama.generate_json(
+                            repair_prompt, system="You repair code from real isolated pytest evidence. Return complete valid JSON only.",
+                            model=settings.coding_model, max_tokens=6000, response_schema=MULTI_FILE_CODING_SCHEMA,
+                        )
+                        repaired = _normalise_multifile_coding_data(repaired_raw)
+                        repaired_valid, repaired_validation = validate_files(repaired["files"])
+                        if not repaired_valid:
+                            data["execution"] = {**data["execution"], "status": "failed", "reason": "A repair round produced incomplete or unparseable source files.", "syntax_validation": repaired_validation}
+                            continue
+                        for file in repaired["files"]:
+                            file["filename"] = safe_relative_path(file["filename"])
+                            file["parse_status"] = "passed"
+                        repaired["syntax_validation"] = repaired_validation
+                        repaired["generation_attempts"] = int(coding_data.get("generation_attempts", 1)) + data["revision_rounds"]
+                        repaired["repair_rounds_used"] = data["revision_rounds"]
+                        repaired["consistency"] = analyze_source_unit(repaired["files"])
+                        upsert_findings(db, task, run, "cross_file", cross_file_entries(repaired["consistency"]))
+                        coding_data.clear()
+                        coding_data.update(repaired)
+                        deterministic_issues = inspect_implementation(repaired["files"])
+                        compliance_recheck_prompt = f"""Re-check the repaired implementation against the original requirements.
+Original request: {task.prompt}
+Repaired files: {json.dumps(repaired['files'], ensure_ascii=False)[:60000]}
+Deterministic issues: {json.dumps(deterministic_issues, ensure_ascii=False)}
+Return the full requirement implementation matrix. Concrete executable evidence is required; syntax and passing shallow tests alone are insufficient."""
+                        compliance_raw = await ollama.generate_json(
+                            compliance_recheck_prompt,
+                            system="You are OrchestAI's strict Implementation Compliance quality gate. Return only valid JSON.",
+                            model=settings.coding_model, max_tokens=2600, response_schema=IMPLEMENTATION_COMPLIANCE_SCHEMA,
+                        )
+                        compliance_data.clear()
+                        compliance_data.update(_normalise_implementation_compliance(compliance_raw, deterministic_issues))
+                        compliance_data["repair_rounds_used"] = data["revision_rounds"]
+                        coding_data["implementation_compliance"] = compliance_data
+                        current_findings = serialize_findings(finalize_findings(db, run.id, repaired["consistency"]))
+                        actionable_open = _actionable_open_findings(current_findings)
+                        data["execution"] = await run_generated_suite(coding_data["files"], data["revision_rounds"])
+                        compliance_data.clear()
+                        compliance_data.update(_apply_test_compliance(
+                            _normalise_implementation_compliance(compliance_raw, deterministic_issues),
+                            coding_data["files"], data["test_files"], data["test_cases"], data["execution"],
+                        ))
+                        compliance_data["repair_rounds_used"] = data["revision_rounds"]
+                        coding_data["implementation_compliance"] = compliance_data
+                        _persist_generated_artifacts(db, task, run, coding_data["files"], "source", repaired["generation_attempts"], data["execution"])
+                        _event(db, run.id, "software_fix_round_completed", revision_round=data["revision_rounds"], status=data["execution"].get("status"), counts=data["execution"].get("counts", {}))
+                    data["fix_rounds_exhausted"] = bool(
+                        data["revision_rounds"] >= 2
+                        and (data["execution"].get("status") == "failed" or actionable_open or not compliance_data.get("passed", False))
+                    )
+                    coding_data["repair_rounds_used"] = data["revision_rounds"]
+                    data["open_findings_after_fix"] = actionable_open
+                    if data["fix_rounds_exhausted"]:
+                        _event(
+                            db, run.id, "software_fix_budget_exhausted",
+                            revision_rounds=data["revision_rounds"],
+                            status=data["execution"].get("status"),
+                            counts=data["execution"].get("counts", {}),
+                            open_finding_ids=[item["id"] for item in actionable_open],
+                        )
+                    data["executed"] = data["execution"].get("status") in {"executed", "failed"}
+                    execution_status = str(data["execution"].get("status") or "not_executed")
+                    execution_step.status = "completed" if execution_status == "executed" else "failed" if execution_status == "failed" else "not_executed"
+                    execution_step.completed_at = _now()
+                    execution_step.error = data["execution"].get("reason") if execution_step.status == "not_executed" else None
+                    execution_step.output = {
+                        "agent_id": "test-execution",
+                        "content": _test_execution_markdown(data["execution"]),
+                        "data": data["execution"], "model": None,
+                    }
+                    _persist_generated_artifacts(db, task, run, data["test_files"], "test", 1, data["execution"])
+                    for source_artifact in db.scalars(select(GeneratedFileArtifact).where(GeneratedFileArtifact.run_id == run.id, GeneratedFileArtifact.artifact_type == "source")):
+                        source_artifact.execution_status = str(data["execution"].get("status") or "proposed")
+                        source_artifact.test_summary = data["execution"]
+                    _event(db, run.id, "software_tests_completed", status=data["execution"].get("status"), counts=data["execution"].get("counts", {}), revision_rounds=data["revision_rounds"])
                     content = _specialist_markdown(agent_id, data)
                 elif agent_id == "code-review":
                     review_prompt = prompt + """
@@ -1764,6 +2351,8 @@ Document only behavior already visible in the code and assumptions. Return a mod
                             response_schema=AGENT_RESPONSE_SCHEMA,
                         )
                         data = _normalise_agent_data(raw_data, allowed_source_ids)
+                        if task.activity_id == "software-development" and any(not complete_sentence(item) for item in [data.get("summary", ""), *data.get("findings", [])] if item):
+                            raise ValueError("Design output contains an incomplete sentence.")
                     except ValueError:
                         compact_prompt = f"""Create a concise software design for this request:
 {task.prompt[:4000]}
@@ -1780,6 +2369,8 @@ Return only one compact JSON object with summary, findings (components, interfac
                                 response_schema=AGENT_RESPONSE_SCHEMA,
                             )
                             data = _normalise_agent_data(raw_data, allowed_source_ids)
+                            if task.activity_id == "software-development" and any(not complete_sentence(item) for item in [data.get("summary", ""), *data.get("findings", [])] if item):
+                                raise ValueError("Compact design output contains an incomplete sentence.")
                             _event(db, run.id, "design_compact_retry_succeeded")
                         except ValueError:
                             files = cross_file_check.get("files", [])
@@ -1797,6 +2388,37 @@ Return only one compact JSON object with summary, findings (components, interfac
                             }
                             _event(db, run.id, "design_static_fallback_used")
                     content = _agent_markdown(agent_id, data, source_catalog)
+                elif agent_id == "report" and task.activity_id == "custom-workflow":
+                    report_prompt = prompt + f"""
+
+Create the final custom-workflow report from every prior specialist output. Preserve distinct decision criteria, alternatives, trade-offs, material findings, assumptions, and limitations instead of compressing them into a short recap.
+Prior specialist envelopes in workflow order:
+{json.dumps(prior_outputs, ensure_ascii=False)[:50000]}
+
+Use only task inputs, prior outputs, and registered sources. Do not convert assumptions into facts. Citations must be exact SOURCE identifiers. Return only the required structured JSON."""
+                    raw_data = await ollama.generate_json(
+                        report_prompt,
+                        system="You synthesize a complete auditable custom-workflow report without dropping material upstream reasoning. Return valid JSON only.",
+                        model=selected_model, max_tokens=2600, response_schema=CUSTOM_REPORT_SCHEMA,
+                    )
+                    data = {
+                        "title": str(raw_data.get("title") or task.title).strip()[:240],
+                        "executive_summary": str(raw_data.get("executive_summary") or "").strip()[:1600],
+                        "decision_criteria": [str(item).strip()[:600] for item in _list(raw_data.get("decision_criteria"), 8) if str(item).strip()],
+                        "alternatives": [{
+                            "name": str(item.get("name") or "Alternative").strip()[:200],
+                            "advantages": [str(value).strip()[:600] for value in _list(item.get("advantages"), 8) if str(value).strip()],
+                            "tradeoffs": [str(value).strip()[:600] for value in _list(item.get("tradeoffs"), 8) if str(value).strip()],
+                        } for item in _list(raw_data.get("alternatives"), 6) if isinstance(item, dict)],
+                        "recommendation": str(raw_data.get("recommendation") or "").strip()[:1600],
+                        "findings": [str(item).strip()[:600] for item in _list(raw_data.get("findings"), 8) if str(item).strip()],
+                        "assumptions": [str(item).strip()[:600] for item in _list(raw_data.get("assumptions"), 8) if str(item).strip()],
+                        "limitations": [str(item).strip()[:600] for item in _list(raw_data.get("limitations"), 8) if str(item).strip()],
+                        "citations": [str(item) for item in _list(raw_data.get("citations"), 10) if str(item) in allowed_source_ids],
+                    }
+                    if not data["executive_summary"] or not data["recommendation"]:
+                        raise ValueError("Custom Report Agent omitted its executive summary or recommendation.")
+                    content = _custom_report_markdown(data, source_catalog)
                 elif agent_id not in {"cross-file-consistency", "data-profiling", "clarification", "citation-sourcing", "verification", "prioritization-decision", "computation", "insight-generation", "migration-analysis", "code-migration", "behavior-comparison", "dependency-assumptions", "edge-case-enumeration", "documentation-generator", "design"}:
                     try:
                         raw_data = await ollama.generate_json(
@@ -1858,7 +2480,19 @@ Return only one compact JSON object with summary, findings (components, interfac
                 _event(db, run.id, "step_completed", agent_id=agent_id, position=position)
                 db.commit()
 
-            final_content = prior_outputs[-1]["content"] if prior_outputs else "No output was produced."
+            if task.activity_id == "custom-workflow":
+                executable_steps = [item for item in prior_outputs if item.get("agent_id") != "user-approval"]
+                if not executable_steps or any(not str(item.get("content") or "").strip() for item in executable_steps):
+                    raise ValueError("Custom workflow completeness check failed: one or more steps produced no output.")
+                report_output = next((item for item in reversed(executable_steps) if item.get("agent_id") == "report"), None)
+                if report_output:
+                    final_content = report_output["content"]
+                    result_kind = "report"
+                else:
+                    final_content = "# Aggregated workflow outputs\n\n*This is an ordered aggregation of specialist outputs, not a unified report.*\n\n" + "\n\n".join(f"## {index}. {item['agent_id']}\n\n{item['content']}" for index, item in enumerate(executable_steps, 1))
+                    result_kind = "ordered_aggregation"
+            else:
+                final_content = prior_outputs[-1]["content"] if prior_outputs else "No output was produced."
             result = db.scalar(select(TaskResult).where(TaskResult.task_id == task.id))
             structured = {
                 "model": settings.general_model,
@@ -1870,7 +2504,33 @@ Return only one compact JSON object with summary, findings (components, interfac
                 "visual_requirement": visual_requirement,
                 "visual_notes": prior_outputs[-1].get("data", {}).get("visual_notes", []) if prior_outputs else [],
             }
-            if task.activity_id == "data-analysis" and prior_outputs:
+            if task.activity_id == "custom-workflow":
+                structured.update({"result_kind": result_kind, "workflow_snapshot": run.workflow_snapshot or task.workflow_snapshot, "completeness_check": "passed"})
+            if task.activity_id == "software-development":
+                generated_artifacts = []
+                artifact_keys: set[tuple[str, str]] = set()
+                task_artifacts = list(db.scalars(
+                    select(GeneratedFileArtifact)
+                    .where(GeneratedFileArtifact.task_id == task.id)
+                    .order_by(GeneratedFileArtifact.created_at.desc())
+                ))
+                artifact_run_id = task_artifacts[0].run_id if task_artifacts else None
+                candidate_artifacts = [artifact for artifact in task_artifacts if artifact.run_id == artifact_run_id]
+                candidate_artifacts.sort(key=lambda artifact: (artifact.generation_attempt, artifact.created_at), reverse=True)
+                for artifact in candidate_artifacts:
+                    key = (artifact.artifact_type, artifact.path)
+                    if key in artifact_keys:
+                        continue
+                    artifact_keys.add(key)
+                    generated_artifacts.append({
+                        "id": str(artifact.id), "path": artifact.path, "artifact_type": artifact.artifact_type,
+                        "source_run_id": str(artifact.run_id),
+                        "language": artifact.language, "sha256": artifact.sha256,
+                        "parse_status": artifact.parse_status, "execution_status": artifact.execution_status,
+                        "test_summary": artifact.test_summary,
+                    })
+                structured["generated_artifacts"] = generated_artifacts
+            if task.activity_id in {"data-analysis", "software-development"} and prior_outputs:
                 structured.update(prior_outputs[-1].get("data", {}))
             if result is None:
                 db.add(TaskResult(task_id=task.id, content=final_content, structured_output=structured))

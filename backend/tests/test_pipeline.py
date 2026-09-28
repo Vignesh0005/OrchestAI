@@ -32,14 +32,15 @@ def test_derived_claim_keeps_parent_lineage() -> None:
 
 def test_software_pipeline_execution_types_and_gate() -> None:
     assert AGENTS["testing"].kind == "quality_gate"
+    assert AGENTS["implementation-compliance"].kind == "quality_gate"
     assert AGENTS["code-review"].kind == "sequential_agent"
     assert decide_testing_gate(True, True, 0).action == "revise"
     assert decide_testing_gate(True, True, 1).action == "continue-with-qualified-output"
     assert decide_testing_gate(False, False, 0).unresolved_claim_ids == ("tests-not-run",)
     assert code_review_blocks_release(["advisory", "blocking"])
     assert ACTIVITY_PIPELINES["software-development"] == (
-        "cross-file-consistency", "clarification", "design", "coding", "dependency-assumptions", "edge-case-enumeration",
-        "testing", "code-review", "documentation-generator", "report",
+        "cross-file-consistency", "clarification", "design", "coding", "implementation-compliance", "dependency-assumptions", "edge-case-enumeration",
+        "testing", "code-review", "documentation-generator", "evaluation", "report",
     )
 
 

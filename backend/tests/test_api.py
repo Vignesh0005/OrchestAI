@@ -24,14 +24,15 @@ def test_activity_catalog() -> None:
         "planning-strategy",
         "data-analysis",
         "code-migration",
+        "custom-workflow",
     ]
     assert activities[0]["default_agents"] == [
         "clarification", "research", "analysis", "synthesis", "citation-sourcing",
         "verification", "report",
     ]
     assert activities[1]["default_agents"] == [
-        "cross-file-consistency", "clarification", "design", "coding", "dependency-assumptions", "edge-case-enumeration",
-        "testing", "code-review", "documentation-generator", "report",
+            "cross-file-consistency", "clarification", "design", "coding", "implementation-compliance", "dependency-assumptions", "edge-case-enumeration",
+            "testing", "code-review", "documentation-generator", "evaluation", "report",
     ]
     assert activities[2]["default_agents"] == [
         "clarification", "research", "analysis", "option-generation", "risk-constraint",

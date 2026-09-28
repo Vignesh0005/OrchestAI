@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerClarification, cancelRunningTask, cancelTask, createTask, createWorkflow, deleteWorkflow, downloadTaskResult, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, listWorkflows, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, updateWorkflow, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun, type WorkflowDefinition, type WorkflowNode } from "./lib/api";
+import { answerClarification, cancelRunningTask, cancelTask, createTask, createWorkflow, deleteWorkflow, downloadGeneratedArtifactsZip, downloadTaskResult, getActivities, getAgents, getClarifications, getCurrentUser, getExecutionPlan, getSystemStatus, getTask, getTaskResult, getTaskRun, listTasks, listWorkflows, prepareTask, retryFailedTask, reviewExecutionPlan, signIn, signOut, signUp, subscribeTaskEvents, updateExecutionPlan, updateWorkflow, uploadTaskDocument, type Activity, type Agent, type AuthUser, type ClarificationQuestion, type ExecutionPlan, type PlanStep, type QueuedTask, type ResultDataset, type ResultTimeline, type Status, type SystemStatus, type TaskResult, type TaskRun, type WorkflowDefinition, type WorkflowNode } from "./lib/api";
 import { Logo } from "./components/brand";
 import { ThemeControls } from "./components/theme-provider";
 type View =
@@ -558,16 +558,16 @@ export default function Home() {
     }, 1100);
     return () => clearTimeout(t);
   }, [run, step]);
-  async function enqueueTask(activityId: string, agentSelection: "automatic" | "manual", selectedAgents: string[], files: File[]) {
+  async function enqueueTask(activityId: string, agentSelection: "automatic" | "manual", selectedAgents: string[], files: File[], workflowId?: string) {
     if (!prompt.trim()) return;
-    const t = await createTask(prompt, activityId, priority, agentSelection, selectedAgents);
+    const t = await createTask(prompt, activityId, priority, agentSelection, selectedAgents, workflowId);
     try {
       for (const file of files) await uploadTaskDocument(t.id, file);
     } catch (error) {
       await cancelTask(t.id).catch(() => undefined);
       throw error;
     }
-    await prepareTask(t.id);
+    if (activityId !== "custom-workflow") await prepareTask(t.id);
     setId(t.id);
     setSelectedTaskId(t.id);
     setView("task");
@@ -781,13 +781,14 @@ export default function Home() {
   );
 }
 function WorkflowBuilder({ agents }: { agents: Agent[] }) {
+  const selectableAgents = useMemo(() => agents.filter((agent) => agent.id !== "orchestrator"), [agents]);
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]),
     [activeId, setActiveId] = useState(""),
     [name, setName] = useState("My agent workflow"),
     [description, setDescription] = useState(""),
     [status, setStatus] = useState<"draft" | "published">("draft"),
     [nodes, setNodes] = useState<WorkflowNode[]>([]),
-    [selection, setSelection] = useState(agents[0]?.id ?? "clarification"),
+    [selection, setSelection] = useState("clarification"),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
 
@@ -795,8 +796,11 @@ function WorkflowBuilder({ agents }: { agents: Agent[] }) {
     try { setWorkflows(await listWorkflows()); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Could not load workflows."); }
   }
-  useEffect(() => { void refresh(); }, []);
-  useEffect(() => { if (!agents.some((agent) => agent.id === selection) && selection !== "approval") setSelection(agents[0]?.id ?? "clarification"); }, [agents, selection]);
+  useEffect(() => {
+    void listWorkflows()
+      .then(setWorkflows)
+      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load workflows."));
+  }, []);
 
   function reset() {
     setActiveId(""); setName("My agent workflow"); setDescription(""); setStatus("draft"); setNodes([]); setMessage("");
@@ -806,7 +810,7 @@ function WorkflowBuilder({ agents }: { agents: Agent[] }) {
     setNodes(workflow.nodes.filter((node) => node.type === "agent" || node.type === "approval")); setMessage("");
   }
   function addNode() {
-    const agent = agents.find((item) => item.id === selection);
+    const agent = selectableAgents.find((item) => item.id === selection);
     const approval = selection === "approval";
     setNodes((current) => [...current, {
       id: `${approval ? "approval" : selection}-${crypto.randomUUID().slice(0, 8)}`,
@@ -843,10 +847,10 @@ function WorkflowBuilder({ agents }: { agents: Agent[] }) {
     <aside className="workflowLibrary"><header><b>Saved workflows</b><button onClick={reset}>+ New</button></header>{workflows.length ? workflows.map((workflow) => <button key={workflow.id} className={activeId === workflow.id ? "active" : ""} onClick={() => edit(workflow)}><b>{workflow.name}</b><small>{workflow.status} · v{workflow.version} · {workflow.nodes.length} nodes</small></button>) : <p>No saved workflows yet.</p>}</aside>
     <section className="workflowEditor">
       <div className="workflowMeta"><label>Name<input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></label><label>Status<select value={status} onChange={(event) => setStatus(event.target.value as "draft" | "published")}><option value="draft">Draft</option><option value="published">Published</option></select></label><label className="workflowDescription">Description<textarea value={description} maxLength={2000} onChange={(event) => setDescription(event.target.value)} placeholder="What should this workflow accomplish?" /></label></div>
-      <div className="workflowAdd"><select value={selection} onChange={(event) => setSelection(event.target.value)}>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}<option value="approval">User approval checkpoint</option></select><button onClick={addNode}>Add node</button></div>
+      <div className="workflowAdd"><select value={selection} onChange={(event) => setSelection(event.target.value)}>{selectableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}<option value="approval">User approval checkpoint</option></select><button onClick={addNode}>Add node</button></div>
       <div className="workflowGraph">
         <article className="workflowFixedNode"><i>▶</i><div><b>Start</b><small>Receives task input</small></div></article>
-        {nodes.map((node, index) => <div className="workflowNodeWrap" key={node.id}><span>↓</span><article className={`workflowAgentNode ${node.type}`}><i>{node.type === "approval" ? "✓" : agents.find((agent) => agent.id === node.agent_id)?.icon ?? "A"}</i><div><b>{node.label}</b><small>{node.type === "approval" ? "Pauses until the user approves" : node.agent_id}</small><textarea value={String(node.config.instructions ?? "")} onChange={(event) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, config: { ...item.config, instructions: event.target.value } } : item))} placeholder="Optional instructions for this node" /></div><nav><button disabled={index === 0} onClick={() => move(index, -1)}>↑</button><button disabled={index === nodes.length - 1} onClick={() => move(index, 1)}>↓</button><button onClick={() => setNodes((current) => current.filter((item) => item.id !== node.id))}>×</button></nav></article></div>)}
+        {nodes.map((node, index) => <div className="workflowNodeWrap" key={node.id}><span>↓</span><article className={`workflowAgentNode ${node.type}`}><i>{node.type === "approval" ? "✓" : agents.find((agent) => agent.id === node.agent_id)?.icon ?? "A"}</i><div><b>{node.label}</b><small>{node.type === "approval" ? "Pauses so the user can review completed outputs, comment, approve, or stop" : node.agent_id}</small><textarea value={String(node.config.instructions ?? "")} onChange={(event) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, config: { ...item.config, instructions: event.target.value } } : item))} placeholder={node.type === "approval" ? "What should the user review or decide at this checkpoint?" : "Optional instructions for this node"} /></div><nav><button disabled={index === 0} onClick={() => move(index, -1)}>↑</button><button disabled={index === nodes.length - 1} onClick={() => move(index, 1)}>↓</button><button onClick={() => setNodes((current) => current.filter((item) => item.id !== node.id))}>×</button></nav></article></div>)}
         <span className="workflowArrow">↓</span><article className="workflowFixedNode end"><i>■</i><div><b>End</b><small>Produces the workflow result</small></div></article>
       </div>
       {message && <p className="workflowMessage">{message}</p>}
@@ -985,7 +989,7 @@ function NewTask({
   setPrompt: (x: string) => void;
   priority: string;
   setPriority: (x: string) => void;
-  start: (activityId: string, mode: "automatic" | "manual", agents: string[], files: File[]) => Promise<void>;
+  start: (activityId: string, mode: "automatic" | "manual", agents: string[], files: File[], workflowId?: string) => Promise<void>;
 }) {
   const [mode, setMode] = useState<"automatic" | "manual">("automatic");
   const [activityId, setActivityId] = useState(
@@ -995,6 +999,9 @@ function NewTask({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [workflowId, setWorkflowId] = useState("");
+  useEffect(() => { void listWorkflows().then((items) => { const published=items.filter((item)=>item.status==="published"); setWorkflows(published); setWorkflowId((current)=>current || published[0]?.id || ""); }).catch(()=>setWorkflows([])); }, []);
   const currentActivity = activities.find((activity) => activity.id === activityId) ?? activities[0]!;
   const availableAgents = currentActivity.default_agents
     .map((agentId) => agents.find((agent) => agent.id === agentId))
@@ -1002,6 +1009,8 @@ function NewTask({
   async function submit() {
     if (prompt.trim().length < 20)
       return setError("Please describe the task in at least 20 characters.");
+    if (activityId === "custom-workflow" && !workflowId)
+      return setError("Publish and select a workflow before creating this task.");
     if (mode === "manual" && chosen.length === 0)
       return setError("Select at least one specialized agent.");
     if (activityId === "data-analysis" && files.length !== 1)
@@ -1017,7 +1026,7 @@ function NewTask({
     setError("");
     setSubmitting(true);
     try {
-      await start(activityId, mode, chosen, files);
+      await start(activityId, mode, chosen, files, workflowId || undefined);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not add the task to the queue.");
     } finally {
@@ -1048,6 +1057,7 @@ function NewTask({
           </button>
         ))}
       </div>
+      {activityId === "custom-workflow" && <label className="workflowPicker">PUBLISHED WORKFLOW<select value={workflowId} onChange={(event)=>setWorkflowId(event.target.value)}><option value="">Select a workflow</option>{workflows.map((workflow)=><option key={workflow.id} value={workflow.id}>{workflow.name} · v{workflow.version}</option>)}</select><small>The selected version is snapshotted when the task is submitted.</small></label>}
       {(activityId === "research-report" || activityId === "software-development" || activityId === "planning-strategy" || activityId === "data-analysis" || activityId === "code-migration") && (
         <label className="documentUpload" htmlFor="task-documents">
           <span>↥</span>
@@ -1604,7 +1614,7 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
   }, [task?.status, plan?.status]);
 
   async function submitAnswers() {
-    const pending = questions.filter((question) => !question.answer);
+    const pending = questions.filter((question) => !question.answer && question.kind !== "user_approval");
     if (pending.some((question) => !answers[question.id]?.trim())) return setError("Answer every pending question before continuing.");
     setBusy(true);
     try {
@@ -1613,6 +1623,15 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not save the answers.");
     } finally { setBusy(false); }
+  }
+
+  async function decideCheckpoint(question: ClarificationQuestion, decision: "approve" | "reject") {
+    setBusy(true);
+    try {
+      await answerClarification(taskId, question.id, answers[question.id]?.trim() || (decision === "approve" ? "Approved; continue." : "Rejected; stop here."), decision);
+      await load();
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not review the checkpoint."); }
+    finally { setBusy(false); }
   }
 
   async function review(approved: boolean) {
@@ -1667,10 +1686,18 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
     finally { setBusy(false); }
   }
 
+  async function downloadCodeZip() {
+    setBusy(true);
+    try { await downloadGeneratedArtifactsZip(taskId); setError(""); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Could not download the generated files."); }
+    finally { setBusy(false); }
+  }
+
   if (loading) return <OrchestAILoader compact label="Loading task checkpoint…" />;
   if (!task) return <div className="emptyState"><b>Task unavailable</b><p>{error}</p><button className="primary" onClick={back}>Back to history</button></div>;
   const activity = activities.find((item) => item.id === task.activity_id)?.name ?? "Legacy task";
   const pendingQuestions = questions.filter((question) => !question.answer);
+  const pendingClarifications = pendingQuestions.filter((question) => question.kind !== "user_approval");
   return (
     <div className="checkpointPage">
       <button className="checkpointBack" onClick={back}>← Task history</button>
@@ -1684,15 +1711,15 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
       <section className="checkpointCard">
         <header><span>01</span><div><h3>Clarification</h3><p>Answer only the questions needed before execution can continue.</p></div></header>
         {questions.length ? <div className="questionList">{questions.map((question, index) => (
-          <label key={question.id}><b>{index + 1}. {question.question}</b><textarea value={answers[question.id] ?? ""} disabled={Boolean(question.answer) || busy} onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))} /><small>{question.answer ? "Answered" : "Required before continuing"}</small></label>
+          <label key={question.id}><b>{index + 1}. {question.question}</b>{question.kind === "user_approval" && <div className="checkpointReview"><strong>Completed work for review</strong>{run?.steps.filter((stepItem)=>stepItem.status==="completed" && stepItem.position < (question.step_position ?? Number.MAX_SAFE_INTEGER) && stepItem.output?.content).map((stepItem)=><article key={stepItem.id}><header><b>{stepItem.position}. {stepItem.agent_id.replaceAll("-", " ")}</b><span className="historyStatus completed">Completed</span></header><div className="agentMarkdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{stepItem.output?.content ?? ""}</ReactMarkdown></div></article>)}{!run?.steps.some((stepItem)=>stepItem.status==="completed" && stepItem.position < (question.step_position ?? Number.MAX_SAFE_INTEGER) && stepItem.output?.content) && <p>No completed specialist output is available before this checkpoint.</p>}</div>}<textarea value={answers[question.id] ?? ""} placeholder={question.kind === "user_approval" ? "Add corrections, constraints, or direction for the remaining agents (optional)" : undefined} disabled={Boolean(question.answer) || busy} onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))} /><small>{question.answer ? (question.decision ? `Checkpoint ${question.decision}d` : "Answered") : question.kind === "user_approval" ? "Your guidance will be injected into every remaining agent. Approve to resume, or reject to preserve these partial results and stop." : "Required before continuing"}</small>{!question.answer && question.kind === "user_approval" && <span className="planActions"><button type="button" disabled={busy} onClick={()=>void decideCheckpoint(question,"reject")}>Reject and stop</button><button type="button" className="primary" disabled={busy} onClick={()=>void decideCheckpoint(question,"approve")}>Approve and continue</button></span>}</label>
         ))}</div> : <div className="checkpointEmpty">No clarification questions have been requested. The future Clarification Agent will add them here when information is missing.</div>}
-        {pendingQuestions.length > 0 && <footer><button className="primary" disabled={busy} onClick={submitAnswers}>{busy ? "Saving…" : "Save answers and continue"}</button></footer>}
+        {pendingClarifications.length > 0 && <footer><button className="primary" disabled={busy} onClick={submitAnswers}>{busy ? "Saving…" : "Save answers and continue"}</button></footer>}
       </section>
       <section className="checkpointCard">
         <header><span>02</span><div><h3>Execution plan</h3><p>Review and edit the proposed steps before agents begin.</p></div></header>
         {plan ? <><div className="planSteps">{steps.map((planStep, index) => (
           <article key={`${planStep.agent_id}-${index}`}><i>{index + 1}</i><div><label>STEP TITLE<input value={planStep.title} disabled={busy || plan.status === "approved"} onChange={(event) => setSteps((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item))} /></label><label>DESCRIPTION<textarea value={planStep.description} disabled={busy || plan.status === "approved"} onChange={(event) => setSteps((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, description: event.target.value } : item))} /></label><small>{planStep.agent_id.replaceAll("-", " ")}</small></div></article>
-        ))}</div>{plan.status === "approved" ? <div className="planApproved"><span>✓ Plan approved. Ready for agent execution.</span>{!run && !["running", "completed"].includes(task.status) && <button disabled={busy} onClick={editPlan}>Edit plan</button>}</div> : <footer className="planActions"><button disabled={busy} onClick={() => review(false)}>Request changes</button><button className="primary" disabled={busy || pendingQuestions.length > 0} onClick={() => review(true)}>Approve and continue</button></footer>}</> : <div className="checkpointEmpty">Prepare the task to generate its execution plan.</div>}
+        ))}</div>{plan.status === "approved" ? <div className="planApproved"><span>✓ Plan approved. Ready for agent execution.</span>{task.activity_id !== "custom-workflow" && !run && !["running", "completed"].includes(task.status) && <button disabled={busy} onClick={editPlan}>Edit plan</button>}</div> : <footer className="planActions"><button disabled={busy} onClick={() => review(false)}>Request changes</button><button className="primary" disabled={busy || pendingQuestions.length > 0} onClick={() => review(true)}>Approve and continue</button></footer>}</> : <div className="checkpointEmpty">Prepare the task to generate its execution plan.</div>}
       </section>
       {plan?.status === "approved" && task.status === "queued" && <section className="checkpointCard checkpointAction"><div><h3>Queued for automatic execution</h3><p>OrchestAI will start this approved task automatically according to priority. Only one workflow runs at a time.</p></div><span className="historyStatus queued">Queue {task.queue_position ?? "—"}</span></section>}
       {plan?.status === "approved" && task.status === "failed" && <section className="checkpointCard checkpointAction"><div><h3>Resume failed workflow</h3><p>Completed outputs will be preserved and execution will restart from the failed step.</p></div><button className="primary" disabled={busy} onClick={retryFailed}>{busy ? "Retrying…" : "Retry failed step"}</button></section>}
@@ -1703,6 +1730,7 @@ function TaskCheckpoint({ taskId, activities, back }: { taskId: string; activiti
         return <article key={`${planStep.agent_id}-${index}`} className={`agentProgressTile ${status}`}><i>{status === "completed" ? "✓" : status === "failed" ? "!" : index + 1}</i><div><b>{planStep.title}</b><span>{status}</span></div></article>;
       })}</div>{run.steps.some((item) => item.output?.content) && <div className="executionDisclosure"><button onClick={() => setShowExecutionDetails((visible) => !visible)} aria-expanded={showExecutionDetails}>{showExecutionDetails ? "Hide execution details" : "View execution details"}</button>{showExecutionDetails && <div className="runSteps executionDetails">{run.steps.filter((item) => item.output?.content).map((item) => <article key={item.id}><b>{item.position}. {item.agent_id.replaceAll("-", " ")}</b><span className={`historyStatus ${item.status}`}>{item.status}</span><div className="agentMarkdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{item.output?.content ?? ""}</ReactMarkdown></div></article>)}</div>}</div>}</section>}
       {result && <section className="checkpointCard"><header className="resultHeader"><span>04</span><div><h3>Final result</h3><p>Generated by the approved OrchestAI pipeline.</p></div><div className="resultActions"><button disabled={busy} onClick={() => downloadResult("pdf")}>Download PDF</button><button disabled={busy} onClick={() => downloadResult("docx")}>Download Word</button></div><span className="verificationBadge">{result.structured_output?.claims?.filter((claim) => claim.status === "verified").length ?? 0} verified claims</span></header>{Boolean(result.structured_output?.datasets?.length) && <ResultCharts datasets={result.structured_output?.datasets ?? []} />}{Boolean(result.structured_output?.timelines?.length) && <ResultTimelines timelines={result.structured_output?.timelines ?? []} />}{Boolean(result.structured_output?.sandbox_artifacts?.length) && <div className="resultCharts">{result.structured_output?.sandbox_artifacts?.filter((artifact) => artifact.content_type.startsWith("image/")).map((artifact) => <figure key={artifact.filename}><img src={`data:${artifact.content_type};base64,${artifact.base64}`} alt={artifact.filename} /><figcaption>{artifact.filename}</figcaption></figure>)}</div>}<div className="taskResult markdownResult"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.content}</ReactMarkdown></div>{Boolean(result.structured_output?.claims?.length || result.structured_output?.sources?.length) && <div className="evidenceDisclosure"><button onClick={() => setShowEvidence((visible) => !visible)} aria-expanded={showEvidence}>{showEvidence ? "Hide verification and sources" : "View verification and sources"}</button>{showEvidence && <div className="evidencePanel"><section><h4>Verified claims</h4>{result.structured_output?.claims?.length ? result.structured_output.claims.map((claim) => { const claimSources=(result.structured_output?.sources ?? []).filter((source) => claim.source_refs.includes(source.id)); return <article key={claim.id}><span className={`claimState ${claim.status}`}>{claim.status === "unsupported" && !claim.source_refs.length ? "unsupported — no relevant source found" : claim.status}</span><p>{claim.text}</p>{claim.verification_reason && <small className="verificationReason">{claim.verification_reason}</small>}{claimSources.length ? <div className="claimSources"><small>Supporting sources</small>{claimSources.map((source) => source.url ? <a key={source.id} href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : <span key={source.id}>{source.title}</span>)}</div> : <small>No registered supporting source.</small>}</article>; }) : <p>No claims were registered for this task.</p>}</section><section><h4>All sources</h4>{result.structured_output?.sources?.length ? result.structured_output.sources.map((source) => <article key={source.id}><b>{source.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : source.title}</b><small>{source.provider === "upload" ? "Uploaded document" : source.provider}</small></article>) : <p>No real sources were registered for this task.</p>}</section></div>}</div>}</section>}
+      {result && Boolean(result.structured_output?.generated_artifacts?.length) && <section className="checkpointCard checkpointAction"><div><h3>Generated code files</h3><p>Download the final source files, proposed tests, and OrchestAI artifact manifest.</p></div><button className="primary" disabled={busy} onClick={downloadCodeZip}>{busy ? "Preparing…" : "Download Code ZIP"}</button></section>}
     </div>
   );
 }

@@ -1,11 +1,40 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
 from app.models import AgentStepRun, ClarificationQuestion, ExecutionPlan, Task, TaskDocument, TaskResult, TaskRun, User
 from app.services import execution
+from app.services.software_findings import cross_file_entries, finalize_findings, upsert_findings
+
+
+def test_connection_failure_identifies_ollama_endpoint() -> None:
+    request = httpx.Request("POST", f"{execution.settings.ollama_base_url}/api/generate")
+    message = execution._failure_message(httpx.ConnectError("connection refused", request=request))
+
+    assert execution.settings.ollama_base_url in message
+    assert "Could not connect to Ollama" in message
+
+
+def test_regenerated_anomaly_interfaces_mark_original_findings_fixed() -> None:
+    initial = {"inconsistencies": [
+        {"source_file": "inference.py", "target_file": "model.py", "reference": "scaler.mean_", "message": "scaler.mean_ does not match scaler_mean."},
+        {"source_file": "inference.py", "target_file": "model.py", "reference": "pca_components", "message": "pca_components does not match pca_components_."},
+    ]}
+    with SessionLocal() as db:
+        user = User(full_name="Finding Test", email="finding-fix@example.com", password_hash="unused")
+        db.add(user); db.flush()
+        task = Task(user_id=user.id, title="Anomaly", prompt="Generate anomaly detection code and tests.", activity_id="software-development", priority="medium", status="running")
+        db.add(task); db.flush()
+        run = TaskRun(task_id=task.id, status="running")
+        db.add(run); db.flush()
+        stored = upsert_findings(db, task, run, "cross_file", cross_file_entries(initial))
+        assert all(item.status == "detected" for item in stored)
+        final = finalize_findings(db, run.id, {"inconsistencies": []})
+        assert {item.status for item in final} == {"fixed_by_regeneration"}
+        db.rollback()
 
 
 def setup_module() -> None:
@@ -108,6 +137,61 @@ def test_failed_step_retry_restores_completed_outputs(monkeypatch) -> None:
         steps = list(db.scalars(select(AgentStepRun).where(AgentStepRun.run_id == resumed_id).order_by(AgentStepRun.position)))
         assert [(step.agent_id, step.status, step.attempt) for step in steps] == [("analysis", "completed", 1), ("report", "completed", 2)]
         assert db.get(TaskRun, resumed_id).status == "completed"
+
+
+def test_custom_workflow_runs_in_order_and_aggregates_without_report(monkeypatch) -> None:
+    async def fake_json(prompt, **kwargs):
+        return {"summary": "Completed specialist contribution.", "findings": ["A concrete finding."], "assumptions": [], "citations": []}
+
+    monkeypatch.setattr(execution.ollama, "generate_json", fake_json)
+    snapshot = {"workflow_id": "pinned", "version": 2, "name": "Three nodes", "compiled_steps": []}
+    with SessionLocal() as db:
+        user = User(full_name="Custom Runtime", email="custom-runtime@example.com", password_hash="unused")
+        db.add(user); db.flush()
+        task = Task(user_id=user.id, title="Custom", prompt="Run a complete three specialist custom workflow for this request.", activity_id="custom-workflow", priority="medium", status="running", workflow_version=2, workflow_snapshot=snapshot)
+        db.add(task); db.flush()
+        steps = [{"agent_id": agent, "title": agent.title(), "description": "Contribute", "node_id": agent, "node_type": "agent", "instructions": f"Constraint for {agent}"} for agent in ("research", "analysis", "synthesis")]
+        db.add(ExecutionPlan(task_id=task.id, steps=steps, status="approved"))
+        run = TaskRun(task_id=task.id, workflow_snapshot=snapshot)
+        db.add(run); db.commit()
+        task_id, run_id = task.id, run.id
+    asyncio.run(execution.execute_task(task_id, run_id))
+    with SessionLocal() as db:
+        completed = list(db.scalars(select(AgentStepRun).where(AgentStepRun.run_id == run_id).order_by(AgentStepRun.position)))
+        result = db.scalar(select(TaskResult).where(TaskResult.task_id == task_id))
+        assert [step.agent_id for step in completed] == ["research", "analysis", "synthesis"]
+        assert all(step.status == "completed" for step in completed)
+        assert result.structured_output["result_kind"] == "ordered_aggregation"
+        assert result.structured_output["workflow_snapshot"]["version"] == 2
+        assert "not a unified report" in result.content
+
+
+def test_custom_workflow_checkpoint_pauses_with_real_step_status(monkeypatch) -> None:
+    async def fake_json(prompt, **kwargs):
+        return {"summary": "First step finished.", "findings": [], "assumptions": [], "citations": []}
+
+    monkeypatch.setattr(execution.ollama, "generate_json", fake_json)
+    with SessionLocal() as db:
+        user = User(full_name="Checkpoint Runtime", email="checkpoint-runtime@example.com", password_hash="unused")
+        db.add(user); db.flush()
+        task = Task(user_id=user.id, title="Checkpoint", prompt="Run a custom workflow that requires a human approval checkpoint.", activity_id="custom-workflow", priority="medium", status="running", workflow_snapshot={"version": 1})
+        db.add(task); db.flush()
+        db.add(ExecutionPlan(task_id=task.id, status="approved", steps=[
+            {"agent_id": "research", "title": "Research", "description": "Research", "node_type": "agent", "node_id": "a", "instructions": ""},
+            {"agent_id": "user-approval", "title": "Review", "description": "Review partial work", "node_type": "approval", "node_id": "gate", "instructions": ""},
+            {"agent_id": "report", "title": "Report", "description": "Finish", "node_type": "agent", "node_id": "b", "instructions": ""},
+        ]))
+        run = TaskRun(task_id=task.id, workflow_snapshot=task.workflow_snapshot)
+        db.add(run); db.commit(); task_id, run_id = task.id, run.id
+    asyncio.run(execution.execute_task(task_id, run_id))
+    with SessionLocal() as db:
+        task, run = db.get(Task, task_id), db.get(TaskRun, run_id)
+        steps = list(db.scalars(select(AgentStepRun).where(AgentStepRun.run_id == run_id).order_by(AgentStepRun.position)))
+        checkpoint = db.scalar(select(ClarificationQuestion).where(ClarificationQuestion.run_id == run_id))
+        assert task.status == run.status == "waiting_for_input"
+        assert [(step.agent_id, step.status) for step in steps] == [("research", "completed"), ("user-approval", "waiting_for_input")]
+        assert checkpoint.kind == "user_approval" and checkpoint.node_id == "gate"
+        assert checkpoint.question == "Review: Review the Research output shown below and decide whether the remaining workflow should continue."
 
 
 def test_prepare_falls_back_to_manual_plan_when_clarification_fails(monkeypatch) -> None:
@@ -339,7 +423,11 @@ def test_software_report_preserves_code_tests_and_review_findings() -> None:
         {"agent_id": "code-review", "data": {"summary": "Review complete.", "findings": [{"specific_issue": title, "why_it_matters": f"Risk from {title}.", "manual_verification_or_fix": f"Fix {title}."} for title in ["unvalidated region code", "extension-stripping", "weak blank-input messaging", "missing international-prefix tests", "missing leading-zero tests"]]}},
         {"agent_id": "documentation-generator", "data": {"summary": "Documented proposed behavior.", "module_summary": "Phone normalization module.", "files": [{"filename": "phone_normalizer.py", "language": "python", "doc_block": "\"\"\"Normalize a phone number.\"\"\"", "usage_example": "normalize('+1 202 555 0100')"}]}},
     ]
-    data = execution._software_report_data(SimpleNamespace(title="Phone normalization"), prior)
+    data = execution._software_report_data(SimpleNamespace(title="Phone normalization"), prior, [{
+        "id": "dependency-1", "kind": "dependency", "severity": "info", "files": [],
+        "description": "phonenumbers library: parse() raises NumberParseException for invalid input",
+        "status": "still_open",
+    }])
     content = execution._software_report_markdown(data)
     assert "```python" in content
     assert "def normalize(value):" in content
@@ -351,7 +439,8 @@ def test_software_report_preserves_code_tests_and_review_findings() -> None:
     assert "Proposed test cases — not executed" in content
     assert "Code review checklist — inspection only" in content
     assert "Documentation Generator" in content
-    assert "Normalize a phone number" in content
+    assert "Generated documentation metadata is associated with the persisted artifact" in content
+    assert "Normalize a phone number" not in content
 
 
 def test_placeholder_zero_pricing_chart_is_rejected() -> None:

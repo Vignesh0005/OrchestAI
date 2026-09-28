@@ -1,5 +1,35 @@
 # OrchestAI Project Context
 
+## Current authoritative snapshot — 2026-09-28
+
+This section supersedes conflicting historical decisions and checklists below. The older sections remain as implementation history, not current requirements.
+
+- Scope: a project prototype with a React/Vinext frontend, FastAPI backend, PostgreSQL, SQLAlchemy, and Alembic migrations.
+- Model execution uses configurable **Ollama Cloud** models through the configured Ollama gateway. The earlier local-only model requirement is superseded; no local-model fallback is requested. The browser talks only to FastAPI.
+- Current activities: Research & Report, Planning & Strategy, Software Design & Code Advisory, Data Analysis & Insights, Code Migration Assistant, and Custom Workflow.
+- Authentication, session restoration, user ownership, live dashboard counts, priority queue execution, authenticated SSE progress, cancellation, and retry from persisted checkpoints are implemented.
+- Research/planning support document extraction, scanned-PDF and image OCR, Exa retrieval, source provenance, qualified unsupported claims, visual requests, and PDF/Word exports. Chart generation depends on usable supported data.
+- Data Analysis runs Python in a Docker sandbox and produces computed results/charts. Compiler validation uses a separate Docker image; unsupported toolchains remain explicitly unavailable.
+- Software advisory generates up to eight source files and eight test files, validates syntax, persists task/run-owned artifacts and hashes, and supports ZIP downloads. Uploaded software inputs remain limited to three files.
+- Software testing uses a temporary Python subprocess workspace with static safety checks, reduced environment, timeouts, and captured per-test evidence. This is not an OS security boundary. Non-Python tests remain proposed when no executable runner is available.
+- Implementation Compliance follows Coding, combining semantic requirement review and deterministic placeholder checks. Repairs share at most two rounds with test repairs; accepted changes are revalidated and the full suite reruns.
+- Additional checks flag broad model-exception constant fallbacks, detached AWS Stubber instances, and environment tampering. Requirement rows expose executed/skipped-only/none verification. Coverage matching currently uses lexical matching; it does not establish measured code coverage. Static checks have limited alias/data-flow resolution.
+- Cross-file and dependency findings share a persisted registry, with final artifact rechecks and deterministic report assembly. Reports preserve failures, unresolved findings, artifact statuses, and limitations.
+- Workflow Builder stores user-owned versioned definitions. Published sequential workflows compile to execution plans, pin a snapshot, execute through the queue, and support approval/rejection checkpoints with prior output review and user guidance. Without a Report node, results are explicitly aggregated. Branching and parallel nodes remain out of scope.
+- The Ollama System navigation item was removed at the user's request. Multi-node installers and commercial scheduling remain deferred.
+- Latest recorded backend validation: 122 passing tests after the compliance additions. This count does not imply a live cloud anomaly-detection run was verified.
+
+### Remaining validation and follow-up work
+
+- Run the anomaly-detection scenario end to end against the configured cloud service and inspect final artifacts, actual test evidence, and exported report.
+- Strengthen test-to-requirement mapping beyond lexical matching and broaden static alias/data-flow analysis.
+- Extend browser end-to-end coverage for custom workflows, checkpoint resume/reject, uploads, retry, and downloads.
+- Keep production deployment hardening and stronger execution isolation separate from prototype functionality.
+
+See `README.md` for setup, `PROJECT_OVERVIEW.md` for the feature overview, and `SOFTWARE_ADVISORY_EXECUTION.md` for execution details.
+
+## Historical context (superseded where noted above)
+
 ## Current scope
 
 - OrchestAI is currently a project prototype, not a commercial product.

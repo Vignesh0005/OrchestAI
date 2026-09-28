@@ -18,10 +18,10 @@ The browser never connects directly to Ollama, Exa, PostgreSQL, or Docker.
 
 - Research & Report: retrieves, verifies, synthesizes, cites, and exports evidence-backed reports.
 - Planning & Strategy: compares options, constraints, risks, decisions, and roadmaps.
-- Software Design & Code Advisory: produces proposed code, tests, review findings, documentation, static cross-file mapping, and optional compiler validation.
+- Software Design & Code Advisory: produces syntax-validated source artifacts, isolated executable pytest files for Python, bounded repair rounds, merged consistency findings, review findings, and documentation.
 - Code Migration Assistant: advises on migrating one uploaded source file while preserving behavior.
 - Data Analysis & Insights: executes generated Python against uploaded CSV/XLSX data in a networkless Docker sandbox and produces real charts.
-- Workflow Builder: creates, validates, versions, and publishes reusable sequential agent workflows from the sidebar.
+- Workflow Builder: creates, validates, versions, publishes, and executes user-owned sequential workflows. Each run pins a published version and supports approval checkpoints, partial results, and guidance on resume.
 
 ## Prerequisites
 
@@ -50,6 +50,10 @@ Enter your PostgreSQL, Ollama, Exa, and session settings in `backend/.env`, then
 ```powershell
 .\start.ps1
 ```
+
+Create the PostgreSQL database first if it does not exist (`.\setup_postgres.ps1`). Normal startup applies Alembic migrations. Set `SEARCH_PROVIDER=exa` to enable retrieval, and configure the local Ollama gateway with access to your cloud models; cloud inference still requires that gateway to be reachable. Model names are configured in the backend, not selected in the browser.
+
+For a development-only SQLite demonstration, use `backend/start_demo.ps1`; it seeds the demo account documented in `PROJECT_CONTEXT.md`. Normal startup does not enable that account by default.
 
 API documentation is available at `http://localhost:8000/docs`.
 
@@ -103,13 +107,20 @@ npm test
 
 ## Important limitations
 
-- Generated software code remains advisory and is not automatically written into a repository.
+- Software generation includes an Implementation Compliance gate, requirement evidence, placeholder checks, and a shared maximum of two repair rounds. Deterministic checks include silent model fallbacks, detached AWS test stubs, environment tampering, and missing test coverage. These checks are conservative static analysis; requirement coverage currently uses lexical matching and is not runtime code coverage or a proof of correctness.
+- Source and test generation support up to eight files each; the three-file limit above applies to uploaded source inputs. Generated artifacts can be downloaded as a ZIP alongside PDF/Word reports.
+- The Python subprocess test runner is a prototype isolation mechanism, not an operating-system security boundary for hostile code.
+
+- Generated software code remains advisory and is not automatically written into a user's repository. It is persisted as task-owned downloadable artifacts.
+- Stage 1 executes generated Python tests in a temporary subprocess workspace with credential stripping, network blocking, static dangerous-operation checks, per-file timeouts, and a total timeout. Non-Python test execution remains explicitly proposed unless a safe local runner is added.
 - Compiler validation checks the uploaded source unit only; missing packages, project configuration, generated files, or framework build steps may still be required.
 - OCR quality depends on scan resolution, orientation, contrast, and Tesseract language data.
 - Multi-node Ollama installation and hardware-aware scheduling are deferred to Stage 2; see `ADVANCEMENT_STAGE_2.md`.
 
 ## Additional documentation
 
+- `PROJECT_OVERVIEW.md` — plain-language project purpose, activities, architecture, features, and current limitations
+- `SOFTWARE_ADVISORY_EXECUTION.md` — generated artifact validation, isolated test execution, repair budget, and report quality gates
 - `PROJECT_CONTEXT.md` — product decisions and implementation history
 - `POST_OLLAMA_SETUP_ACTIVITIES.md` — runtime integration notes
 - `ADVANCEMENT_STAGE_2.md` — deferred node-agent and multi-machine design

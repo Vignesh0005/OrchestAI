@@ -37,7 +37,12 @@ def _safe_filename(title: str, extension: str) -> str:
 
 def presentation_markdown(markdown: str) -> str:
     """Hide audit-only labels while preserving the stored structured evidence."""
-    return re.sub(r"\n{3,}", "\n\n", INTERNAL_RESULT_LINE_RE.sub("", markdown)).strip()
+    typography = str.maketrans({
+        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " ",
+    })
+    cleaned = INTERNAL_RESULT_LINE_RE.sub("", markdown).translate(typography)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def _datasets(structured: dict | None) -> list[dict]:
@@ -256,10 +261,20 @@ def _configure_docx(document: Document) -> None:
 
 
 def deduplicate_claims(claims: list[dict]) -> list[dict]:
+    stopwords = {"a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "in", "is", "it", "of", "on", "or", "that", "the", "their", "they", "this", "to", "via", "with", "without"}
+
+    def tokens(value: str) -> set[str]:
+        words = re.findall(r"[a-z0-9]+", value.lower().replace("installation", "install").replace("installing", "install").replace("students", "student").replace("sites", "site"))
+        return {word[:-1] if len(word) > 5 and word.endswith("s") else word for word in words if word not in stopwords and len(word) > 2}
+
     unique: list[dict] = []
     for claim in claims:
         text = " ".join(str(claim.get("text") or "").lower().split())
-        if text and any(SequenceMatcher(None, text, " ".join(str(item.get("text") or "").lower().split())).ratio() >= 0.9 for item in unique):
+        if text and any(
+            SequenceMatcher(None, text, " ".join(str(item.get("text") or "").lower().split())).ratio() >= 0.82
+            or len(tokens(text) & tokens(str(item.get("text") or ""))) >= 3
+            for item in unique
+        ):
             continue
         unique.append(claim)
     return unique
@@ -324,7 +339,7 @@ def _contents(blocks: list[tuple[str, object]]) -> list[tuple[int, str]]:
 
 
 def _add_docx_contents(document: Document, headings: list[tuple[int, str]]) -> None:
-    if not headings:
+    if len(headings) < 3:
         return
     document.add_page_break()
     document.add_heading("Table of contents", level=1)
@@ -451,7 +466,7 @@ def build_pdf(title: str, markdown: str, structured: dict | None) -> tuple[str, 
         blocks.pop(0)
     story = [Paragraph(escape(title), heading[1]), Paragraph("OrchestAI generated report", body)]
     contents = _contents(blocks)
-    if contents:
+    if len(contents) >= 3:
         story.extend((PageBreak(), Paragraph("Table of contents", heading[2])))
         for level, text in contents:
             toc_style = ParagraphStyle(f"TOC{level}", parent=body, leftIndent=max(level - 1, 0) * 14, spaceAfter=4)
@@ -500,7 +515,8 @@ def build_pdf(title: str, markdown: str, structured: dict | None) -> tuple[str, 
     claims, sources = deduplicate_claims(structured.get("claims") or []), structured.get("sources") or []
     if claims or sources:
         catalog = {str(source.get("id")): source for source in sources}
-        story.extend((PageBreak(), Paragraph("Appendix A — Verification and sources", heading[2]), Paragraph("This appendix contains the evidence trace. Internal registry identifiers are intentionally omitted.", body)))
+        appendix_heading = ParagraphStyle("AppendixHeading", parent=heading[2], spaceBefore=0, leading=21)
+        story.extend((PageBreak(), Spacer(1, 8), Paragraph("Appendix A - Verification and sources", appendix_heading), Paragraph("This appendix contains the evidence trace. Internal registry identifiers are intentionally omitted.", body)))
         for claim in claims:
             status = _evidence_status(claim)
             story.append(Paragraph(f"<b>{escape(status)}:</b> {escape(str(claim.get('text') or 'Claim'))}", body))

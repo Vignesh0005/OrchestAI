@@ -3,7 +3,7 @@ from zipfile import ZipFile
 
 from pypdf import PdfReader
 
-from app.services.result_exports import build_docx, build_pdf, presentation_markdown
+from app.services.result_exports import build_docx, build_pdf, deduplicate_claims, presentation_markdown
 
 
 MARKDOWN = """# Launch roadmap
@@ -82,3 +82,13 @@ def test_presentation_markdown_cleans_legacy_audit_labels() -> None:
     assert "Evidence:" not in cleaned
     assert "Confidence:" not in cleaned
     assert "Useful conclusion." in cleaned
+
+
+def test_export_cleanup_normalizes_unicode_and_deduplicates_semantic_claims() -> None:
+    assert presentation_markdown("long‑term and push‑style") == "long-term and push-style"
+    claims = [
+        {"text": "Device compatibility: responsive sites work on all devices without separate development."},
+        {"text": "They work across all devices, eliminating the need for separate iOS/Android builds."},
+        {"text": "App store approval can delay feature rollouts."},
+    ]
+    assert len(deduplicate_claims(claims)) == 2

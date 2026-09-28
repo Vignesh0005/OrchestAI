@@ -1,10 +1,12 @@
 from fastapi.testclient import TestClient
+from io import BytesIO
 from sqlalchemy import select
 from uuid import UUID
+import zipfile
 
 from app.database import Base, SessionLocal, engine
 from app.main import app
-from app.models import ExecutionEvent, Task, TaskResult, TaskRun
+from app.models import ExecutionEvent, GeneratedFileArtifact, Task, TaskResult, TaskRun
 
 client = TestClient(app)
 
@@ -106,6 +108,34 @@ def test_result_exports_are_available_for_every_reporting_activity() -> None:
         assert pdf.headers["content-type"] == "application/pdf"
         assert word.status_code == 200
         assert word.headers["content-type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def test_generated_artifacts_zip_contains_latest_files_and_manifest() -> None:
+    task_data = create_task("software-development")
+    with SessionLocal() as db:
+        task = db.get(Task, UUID(task_data["id"]))
+        run = TaskRun(task_id=task.id, status="completed")
+        db.add(run); db.flush()
+        for attempt, content in ((1, "VALUE = 'old'\n"), (2, "VALUE = 'final'\n")):
+            db.add(GeneratedFileArtifact(
+                task_id=task.id, run_id=run.id, path="src/model.py", artifact_type="source",
+                language="python", content=content, sha256=str(attempt) * 64,
+                generation_attempt=attempt, parse_status="passed", execution_status="executed",
+                test_summary={"counts": {"passed": 1, "failed": 0, "error": 0, "skipped": 0}},
+            ))
+            db.flush()
+        db.add(GeneratedFileArtifact(
+            task_id=task.id, run_id=run.id, path="tests/test_model.py", artifact_type="test",
+            language="python", content="def test_value():\n    assert True\n", sha256="a" * 64,
+            generation_attempt=1, parse_status="passed", execution_status="executed", test_summary={},
+        ))
+        db.commit()
+    response = client.get(f"/api/tasks/{task_data['id']}/artifacts.zip")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(BytesIO(response.content)) as bundle:
+        assert {"src/model.py", "tests/test_model.py", ".orchestai/manifest.json"}.issubset(bundle.namelist())
+        assert bundle.read("src/model.py").decode() == "VALUE = 'final'\n"
 
 
 def test_running_workflow_can_be_cancelled() -> None:

@@ -1,3 +1,11 @@
 .history/
+**/.env
+**/.venv/
+/output/
+/tmp/
+/ReviewDOCX/k.txt
 .git-backups/
 *.db
+.ReviewDOCX/
+.ADVANCEMENT_STAGE_2/
+.POST_OLLAMA_SETUP_ACTIVITIES/
