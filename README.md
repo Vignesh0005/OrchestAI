@@ -4,8 +4,8 @@ OrchestAI is a web-based multi-agent workspace that turns a request into an appr
 
 ## Architecture
 
-- Frontend: React 19 with Vinext, served on `http://localhost:3000`
-- Backend: FastAPI, served on `http://localhost:8000`
+- Frontend: React 19 with Vinex
+- Backend: FastAPI
 - Database: PostgreSQL with SQLAlchemy and Alembic migrations
 - Models: Ollama Cloud through the backend only
 - Retrieval: Exa for live research sources
