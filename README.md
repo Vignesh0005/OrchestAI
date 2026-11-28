@@ -2,6 +2,12 @@
 
 OrchestAI is a web-based multi-agent workspace that turns a request into an approved, traceable workflow. It supports research and reporting, planning and strategy, software design and code advisory, code migration, and sandboxed data analysis.
 
+## Public repository scope
+
+This is a partial source checkout. The core orchestration engine, agent pipeline definitions, queue scheduler, workflow compiler, provenance registry, implementation compliance checks, software contract rules, and merged-findings logic are maintained privately and excluded from this public branch.
+
+The frontend and supporting backend code remain available for review. A fresh clone cannot start the complete FastAPI application or run the full backend test suite without the private runtime modules. The setup commands below apply to a complete, authorized checkout containing those modules. Removing files from this branch does not remove versions already published in Git history or downloaded copies.
+
 ## Architecture
 
 - Frontend: React 19 with Vinex
@@ -119,4 +125,4 @@ npm test
 
 ## Repository contents
 
-This repository contains the application source, tests, migrations, sandbox definitions, configuration examples, and this README. Review documents, generated reports, presentations, local project notes, databases, and credentials are excluded from Git.
+This repository contains the public application source, tests, migrations, sandbox definitions, configuration examples, and this README. Core runtime modules, review documents, generated reports, presentations, local project notes, databases, and credentials are excluded from Git.

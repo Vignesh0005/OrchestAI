@@ -28,3 +28,13 @@
 /backend/README.md
 /backend/SOFTWARE_CONTRACT_CHECKS.md
 /frontend/README.md
+
+# Private workflow runtime: retained locally, excluded from the public checkout.
+/backend/app/services/execution.py
+/backend/app/services/pipeline.py
+/backend/app/services/queue_worker.py
+/backend/app/services/workflow_compiler.py
+/backend/app/services/provenance.py
+/backend/app/services/implementation_compliance.py
+/backend/app/services/software_contracts.py
+/backend/app/services/software_findings.py
