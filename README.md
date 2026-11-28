@@ -53,7 +53,7 @@ Enter your PostgreSQL, Ollama, Exa, and session settings in `backend/.env`, then
 
 Create the PostgreSQL database first if it does not exist (`.\setup_postgres.ps1`). Normal startup applies Alembic migrations. Set `SEARCH_PROVIDER=exa` to enable retrieval, and configure the local Ollama gateway with access to your cloud models; cloud inference still requires that gateway to be reachable. Model names are configured in the backend, not selected in the browser.
 
-For a development-only SQLite demonstration, use `backend/start_demo.ps1`; it seeds the demo account documented in `PROJECT_CONTEXT.md`. Normal startup does not enable that account by default.
+For a development-only SQLite demonstration, use `backend/start_demo.ps1`. It seeds the login `demo@orchestai.local` with password `OrchestAI-Demo-2026!`. Normal startup does not enable that account by default. Never enable the demo account on a public deployment.
 
 API documentation is available at `http://localhost:8000/docs`.
 
@@ -115,14 +115,8 @@ npm test
 - Stage 1 executes generated Python tests in a temporary subprocess workspace with credential stripping, network blocking, static dangerous-operation checks, per-file timeouts, and a total timeout. Non-Python test execution remains explicitly proposed unless a safe local runner is added.
 - Compiler validation checks the uploaded source unit only; missing packages, project configuration, generated files, or framework build steps may still be required.
 - OCR quality depends on scan resolution, orientation, contrast, and Tesseract language data.
-- Multi-node Ollama installation and hardware-aware scheduling are deferred to Stage 2; see `ADVANCEMENT_STAGE_2.md`.
+- Multi-node Ollama installation and hardware-aware scheduling are deferred to a future stage.
 
-## Additional documentation
+## Repository contents
 
-- `PROJECT_OVERVIEW.md` — plain-language project purpose, activities, architecture, features, and current limitations
-- `SOFTWARE_ADVISORY_EXECUTION.md` — generated artifact validation, isolated test execution, repair budget, and report quality gates
-- `PROJECT_CONTEXT.md` — product decisions and implementation history
-- `POST_OLLAMA_SETUP_ACTIVITIES.md` — runtime integration notes
-- `ADVANCEMENT_STAGE_2.md` — deferred node-agent and multi-machine design
-- `WORKFLOW_BUILDER_REQUIREMENTS.md` — Workflow Builder product requirements and MVP boundaries
-- `WORKFLOW_BUILDER_DESIGN.md` — persistence, API, graph-validation, and frontend design
+This repository contains the application source, tests, migrations, sandbox definitions, configuration examples, and this README. Review documents, generated reports, presentations, local project notes, databases, and credentials are excluded from Git.

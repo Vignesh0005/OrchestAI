@@ -3,9 +3,28 @@
 **/.venv/
 /output/
 /tmp/
-/ReviewDOCX/k.txt
+/ReviewDOCX/
 .git-backups/
 *.db
-.ReviewDOCX/
-.ADVANCEMENT_STAGE_2/
-.POST_OLLAMA_SETUP_ACTIVITIES/
+*.sqlite
+*.sqlite3
+
+# Reports, review material, and exported documents stay on the local machine.
+*.pdf
+*.doc
+*.docx
+*.ppt
+*.pptx
+
+# Keep README.md as the repository's documentation entry point.
+/ADVANCEMENT_STAGE_2.md
+/POST_OLLAMA_SETUP_ACTIVITIES.md
+/PROJECT_CONTEXT.md
+/PROJECT_OVERVIEW.md
+/SOFTWARE_ADVISORY_EXECUTION.md
+/WORKFLOW_BUILDER_DESIGN.md
+/WORKFLOW_BUILDER_REQUIREMENTS.md
+/FINAL_TEST_RESULTS.md
+/backend/README.md
+/backend/SOFTWARE_CONTRACT_CHECKS.md
+/frontend/README.md
