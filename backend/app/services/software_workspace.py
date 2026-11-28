@@ -158,7 +158,21 @@ def _unsafe_test_reason(files: list[dict]) -> str | None:
 
 
 def _one_line(value: str, limit: int = 500) -> str:
-    return re.sub(r"\s+", " ", value or "").strip()[:limit]
+    text = re.sub(r"\s+", " ", value or "").strip()
+    return text if len(text) <= limit else "…" + text[-(limit - 1):]
+
+
+def external_import_blockers(tests: list[dict], source_files: list[dict]) -> list[str]:
+    """Distinguish unavailable packages from broken generated local imports."""
+    local = {PurePosixPath(str(f.get("filename", ""))).parts[0].removesuffix(".py") for f in source_files if f.get("filename")}
+    missing = set()
+    for test in tests:
+        if test.get("status") != "error":
+            continue
+        for module in re.findall(r"ModuleNotFoundError: No module named ['\"]([^'\"]+)['\"]", test.get("message", "")):
+            if module.split(".")[0] not in local:
+                missing.add(module)
+    return sorted(missing)
 
 
 def execute_python_tests(
@@ -242,7 +256,9 @@ def execute_python_tests(
                 event_callback("test_file_finished", file_result)
     counts = {name: sum(1 for item in all_tests if item["status"] == name) for name in ("passed", "failed", "error", "skipped")}
     status = "executed" if counts["failed"] == 0 and counts["error"] == 0 and all_tests else "failed"
-    return {"status": status, "reason": "", "tests": all_tests, "files": file_results, "counts": counts, "duration_seconds": round(time.monotonic() - started, 3), "stdout": "\n".join(stdout_parts)[-MAX_OUTPUT_CHARS:], "stderr": "\n".join(stderr_parts)[-MAX_OUTPUT_CHARS:]}
+    missing = external_import_blockers(all_tests, source_files)
+    reason = "Missing execution dependencies: " + ", ".join(missing) if missing else ""
+    return {"status": status, "reason": reason, "repair_blocked": bool(missing), "missing_dependencies": missing, "tests": all_tests, "files": file_results, "counts": counts, "duration_seconds": round(time.monotonic() - started, 3), "stdout": "\n".join(stdout_parts)[-MAX_OUTPUT_CHARS:], "stderr": "\n".join(stderr_parts)[-MAX_OUTPUT_CHARS:]}
 
 
 def complete_sentence(value: str) -> bool:

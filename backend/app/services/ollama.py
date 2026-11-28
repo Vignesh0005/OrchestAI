@@ -191,7 +191,9 @@ Your previous response was not valid JSON. Try once more. Return one complete, c
                 model=model,
                 json_output=True,
                 response_schema=response_schema,
-                max_tokens=min(max(max_tokens * 2, 700), 1600),
+                # Complete source/test files need at least the original budget.
+                # A 1600-token ceiling truncated retries for 6000-token coding calls.
+                max_tokens=max(max_tokens, min(max(max_tokens * 2, 700), 1600)),
             )
             try:
                 value = _decode_json_object(retry_content)

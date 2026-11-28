@@ -6,6 +6,25 @@ from app.services.software_findings import guarded_views, guard_views
 from app.services.software_workspace import execute_python_tests, looks_truncated, validate_files
 
 
+def test_missing_external_dependency_blocks_repairs_without_hiding_failure():
+    result = execute_python_tests(
+        [{"filename": "feature.py", "language": "python", "code": "import orchestai_missing_fixture_package\n"}],
+        [{"filename": "test_feature.py", "language": "python", "code": "import feature\n\ndef test_feature():\n    assert True\n"}],
+    )
+    assert result["status"] == "failed"
+    assert result["repair_blocked"] is True
+    assert result["missing_dependencies"] == ["orchestai_missing_fixture_package"]
+    assert "orchestai_missing_fixture_package" in result["tests"][0]["output_excerpt"]
+    assert result["counts"]["passed"] == 0
+
+
+def test_local_import_errors_are_repairable_and_traceback_tail_is_visible():
+    from app.services.software_workspace import external_import_blockers, _one_line
+    evidence = [{"status": "error", "message": "ModuleNotFoundError: No module named 'models.student'"}]
+    assert external_import_blockers(evidence, [{"filename": "models.py"}]) == []
+    assert _one_line("trace " * 200 + "ModuleNotFoundError: marshmallow_sqlalchemy").endswith("ModuleNotFoundError: marshmallow_sqlalchemy")
+
+
 def test_python_artifacts_must_parse_and_not_be_truncated() -> None:
     valid, results = validate_files([{"filename": "feature.py", "language": "python", "code": "def add(a, b):\n    return a + b\n"}])
     assert valid

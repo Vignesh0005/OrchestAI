@@ -37,6 +37,7 @@ from app.services.cross_file import analyze_source_unit
 from app.services.compiler_validation import validate_source_unit
 from app.services.implementation_compliance import apply_verification_coverage, inspect_implementation, inspect_test_integrity
 from app.services.software_workspace import complete_sentence, content_hash, execute_python_tests, safe_relative_path, validate_files
+from app.services.software_contracts import SCHEMA_CONTROLLER_RULES, TEST_CONTRACT_RULES, INTEGRATION_CRITIC_RULES, merge_integration_audit
 from app.services.software_findings import (
     cross_file_entries, dependency_entries, finalize_findings, guarded_views,
     serialize_findings, upsert_findings,
@@ -1884,7 +1885,7 @@ Resolve every visual request independently. Use datasets for numeric line/bar co
                         data["visual_notes"] = _resolve_visual_outputs(visual_requirement, data)
                     content = _final_markdown(task.activity_id, data, verified_sources)
                 elif agent_id == "coding":
-                    coding_prompt = prompt + f"""
+                    coding_prompt = prompt + SCHEMA_CONTROLLER_RULES + f"""
 
 Cross-file consistency check: {json.dumps(cross_file_check, ensure_ascii=False)}
 Return the actual complete runnable proposed source files, not prose descriptions. Produce the complete internally consistent project source set (up to eight files) using exactly this JSON structure:
@@ -1923,7 +1924,7 @@ Every code field is mandatory. Implement the user's requested behavior rather th
 
                     async def inspect_compliance(files: list[dict]) -> dict:
                         deterministic = inspect_implementation(files)
-                        compliance_prompt = f"""Audit whether the generated project actually implements the requested software rather than merely describing or scaffolding it.
+                        compliance_prompt = INTEGRATION_CRITIC_RULES + f"""Audit whether the generated project actually implements the requested software rather than merely describing or scaffolding it.
 Original user request: {task.prompt}
 Design decisions: {json.dumps(design_data, ensure_ascii=False)[:16000]}
 Generated files: {json.dumps(files, ensure_ascii=False)[:60000]}
@@ -1942,7 +1943,7 @@ Create a requirement-by-requirement implementation matrix. Every material reques
                     _event(db, run.id, "implementation_compliance_checked", passed=data["passed"], issues=data["issues"], repair_round=repair_rounds)
                     while not data["passed"] and repair_rounds < 2:
                         repair_rounds += 1
-                        repair_prompt = f"""Regenerate the complete project so it genuinely implements every requested capability.
+                        repair_prompt = SCHEMA_CONTROLLER_RULES + f"""Regenerate the complete project so it genuinely implements every requested capability.
 Original request: {task.prompt}
 Design decisions: {json.dumps(design_data, ensure_ascii=False)[:16000]}
 Current files: {json.dumps(coding_data.get('files', []), ensure_ascii=False)[:60000]}
@@ -2120,6 +2121,8 @@ Explain what these results mean. Do not introduce, calculate, estimate, transfor
                         "findings": merged, "finding_views": views,
                         "test_status": test_status,
                         "implementation_compliance_passed": bool(compliance_data.get("passed")),
+                        "integration_matrix": compliance_data.get("integration_matrix", []),
+                        "integration_issues": compliance_data.get("integration_issues", []),
                         "contradictions": [], "automatic_revision_used": revised,
                         "passed": passed,
                     }
@@ -2170,7 +2173,9 @@ Independently enumerate concrete single-file and cross-file edge cases the code 
                     coding_data = coding_output.get("data", {}) if coding_output else {}
                     compliance_output = next((item for item in prior_outputs if item["agent_id"] == "implementation-compliance"), None)
                     compliance_data = compliance_output.get("data", {}) if compliance_output else {}
-                    testing_prompt = prompt + """
+                    testing_prompt = prompt + SCHEMA_CONTROLLER_RULES + TEST_CONTRACT_RULES + """
+
+Use one consistent acceptance contract: identical inputs and initial state must not have contradictory expected results. Resolve ambiguous behavior against the approved requirements, not invented alternatives. Configure database URIs before application/database initialization and isolate every test's data. Use only APIs actually provided by the imported library; never assume Marshmallow schemas have Flask-Marshmallow jsonify helpers.
 
 Inspect the complete generated files and Edge Case Enumeration. Create complete executable pytest files for Python code in addition to the human-readable test case catalogue. All external services must be mocked: AWS with moto/Stubber/mock, HTTP with responses/httpx mocks, filesystem with tmp_path. Never contact a network or real infrastructure. Tests requiring a live service must use pytest.skip('requires live service'). Return JSON exactly as:
 {"summary":"coverage summary","executed":false,"test_cases":[{"name":"test name","scenario":"specific input/setup","expected_result":"specific expected behavior"}],"test_files":[{"filename":"test_feature.py","code":"complete pytest source","language":"python"}]}
@@ -2223,15 +2228,32 @@ Preserve each meaningful edge case as its own test case and include integration 
                     )
                     compliance_data.clear()
                     compliance_data.update(execution_compliance)
+
+                    async def audit_integration() -> None:
+                        audit_raw = await ollama.generate_json(
+                            INTEGRATION_CRITIC_RULES + "\nApproved request: " + task.prompt
+                            + "\nFinal sources: " + json.dumps(coding_data.get("files", []), ensure_ascii=False)
+                            + "\nTests: " + json.dumps(data["test_files"], ensure_ascii=False),
+                            system="You review cross-layer software contracts. Return the structured requirement/error matrix as JSON; do not claim runtime verification.",
+                            model=selected_model, max_tokens=2600, response_schema=IMPLEMENTATION_COMPLIANCE_SCHEMA,
+                        )
+                        audit = _normalise_implementation_compliance(audit_raw, [])
+                        combined = merge_integration_audit(compliance_data, audit)
+                        compliance_data.clear()
+                        compliance_data.update(combined)
+                        _event(db, run.id, "software_integration_audited", matrix=combined["integration_matrix"], issues=combined["integration_issues"])
+
+                    await audit_integration()
                     data["revision_rounds"] = int(coding_data.get("repair_rounds_used", 0))
                     current_findings = serialize_findings(finalize_findings(db, run.id, coding_data.get("consistency", {})))
                     actionable_open = _actionable_open_findings(current_findings)
                     while (
                         (data["execution"].get("status") == "failed" or actionable_open or not compliance_data.get("passed", False))
+                        and not data["execution"].get("repair_blocked", False)
                         and data["revision_rounds"] < 2 and coding_output is not None
                     ):
                         data["revision_rounds"] += 1
-                        repair_prompt = f"""Repair the complete generated implementation using both the real full-suite evidence and open merged findings below.
+                        repair_prompt = SCHEMA_CONTROLLER_RULES + TEST_CONTRACT_RULES + f"""Repair the complete generated implementation using both the real full-suite evidence and open merged findings below.
 Original request: {task.prompt}
 Current source files: {json.dumps(coding_data.get('files', []), ensure_ascii=False)[:50000]}
 Executable test files: {json.dumps(data.get('test_files', []), ensure_ascii=False)[:30000]}
@@ -2259,7 +2281,7 @@ Return every corrected source file, including unchanged files, using the Coding 
                         coding_data.clear()
                         coding_data.update(repaired)
                         deterministic_issues = inspect_implementation(repaired["files"])
-                        compliance_recheck_prompt = f"""Re-check the repaired implementation against the original requirements.
+                        compliance_recheck_prompt = INTEGRATION_CRITIC_RULES + f"""Re-check the repaired implementation against the original requirements.
 Original request: {task.prompt}
 Repaired files: {json.dumps(repaired['files'], ensure_ascii=False)[:60000]}
 Deterministic issues: {json.dumps(deterministic_issues, ensure_ascii=False)}
@@ -2282,6 +2304,7 @@ Return the full requirement implementation matrix. Concrete executable evidence 
                             coding_data["files"], data["test_files"], data["test_cases"], data["execution"],
                         ))
                         compliance_data["repair_rounds_used"] = data["revision_rounds"]
+                        await audit_integration()
                         coding_data["implementation_compliance"] = compliance_data
                         _persist_generated_artifacts(db, task, run, coding_data["files"], "source", repaired["generation_attempts"], data["execution"])
                         _event(db, run.id, "software_fix_round_completed", revision_round=data["revision_rounds"], status=data["execution"].get("status"), counts=data["execution"].get("counts", {}))
@@ -2291,6 +2314,8 @@ Return the full requirement implementation matrix. Concrete executable evidence 
                     )
                     coding_data["repair_rounds_used"] = data["revision_rounds"]
                     data["open_findings_after_fix"] = actionable_open
+                    if data["execution"].get("repair_blocked"):
+                        _event(db, run.id, "software_repair_blocked", reason=data["execution"]["reason"], missing_dependencies=data["execution"].get("missing_dependencies", []), revision_rounds=data["revision_rounds"])
                     if data["fix_rounds_exhausted"]:
                         _event(
                             db, run.id, "software_fix_budget_exhausted",

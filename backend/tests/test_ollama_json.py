@@ -34,6 +34,19 @@ def test_generate_json_fails_after_one_retry(monkeypatch) -> None:
         asyncio.run(service.generate_json("prompt"))
 
 
+def test_json_correction_preserves_large_source_file_budget(monkeypatch) -> None:
+    service = OllamaService(object())
+    budgets = []
+
+    async def fake_generate(*args, **kwargs):
+        budgets.append(kwargs["max_tokens"])
+        return "truncated" if len(budgets) == 1 else '{"files": []}'
+
+    monkeypatch.setattr(service, "generate", fake_generate)
+    assert asyncio.run(service.generate_json("complete project", max_tokens=6000)) == {"files": []}
+    assert budgets == [6000, 6000]
+
+
 def test_cloud_only_local_proxy_rejects_local_model() -> None:
     service = OllamaService(SimpleNamespace(
         ollama_cloud_mode=True,
